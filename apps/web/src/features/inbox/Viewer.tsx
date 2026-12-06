@@ -8,6 +8,7 @@ import {
   Flag,
   Hand,
   Info,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -64,6 +65,8 @@ export function Viewer({
   onBlocked,
   onPrev,
   onNext,
+  onKeep,
+  keeping,
 }: {
   file: InboxFile;
   /** Where it is in the event: its index, and how many clips there are. */
@@ -74,6 +77,10 @@ export function Viewer({
   onBlocked: (removedIds: string[]) => void;
   onPrev?: () => void;
   onNext?: () => void;
+  /** Keeps the clip in Highlights, or takes it out when it's kept. */
+  onKeep?: (file: InboxFile) => void;
+  /** Highlights are being changed. */
+  keeping?: boolean;
 }) {
   const dialog = useModalDialog(true);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
@@ -289,6 +296,21 @@ export function Viewer({
             </dl>
           )}
           <div className="flex items-center justify-center gap-2">
+            {onKeep && (
+              <button
+                type="button"
+                className={pillButton}
+                aria-pressed={Boolean(file.kept)}
+                // A toggle: the name stays, aria-pressed says whether it's kept.
+                aria-label="Keep in Highlights"
+                title={file.kept ? "Remove from Highlights" : "Keep in Highlights"}
+                disabled={keeping}
+                onClick={() => onKeep(file)}
+              >
+                <Star className={cx("size-5", file.kept && "fill-current")} />
+                <span className="hidden sm:inline">{file.kept ? "Kept" : "Keep"}</span>
+              </button>
+            )}
             {download.data ? (
               <a className={cx(pillButton, "flex-1")} href={download.data}>
                 <Download className="size-4" /> Download

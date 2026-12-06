@@ -23,6 +23,7 @@ export function useInboxActions(handle: string) {
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["files"] });
       queryClient.invalidateQueries({ queryKey: ["hops"] });
+      queryClient.invalidateQueries({ queryKey: ["highlights"] });
       // Event covers and storage numbers move with the clips.
       queryClient.invalidateQueries({ queryKey: ["cover"] });
       queryClient.invalidateQueries({ queryKey: ["plan"] });

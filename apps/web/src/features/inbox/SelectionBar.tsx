@@ -1,4 +1,4 @@
-import { Download, Trash2 } from "lucide-react";
+import { Download, Star, StarOff, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/ui/Button";
 
 /**
@@ -14,6 +14,7 @@ export function SelectionBar({
   onDownload,
   onDelete,
   onCancel,
+  highlights,
 }: {
   count: number;
   total: number;
@@ -23,6 +24,8 @@ export function SelectionBar({
   onDownload: () => void;
   onDelete: () => void;
   onCancel: () => void;
+  /** Keep the selected clips in Highlights, or take them out. */
+  highlights?: { action: "keep" | "remove"; onClick: () => void };
 }) {
   const allSelected = count === total && total > 0;
   return (
@@ -32,7 +35,9 @@ export function SelectionBar({
     >
       <div className="mx-auto flex max-w-md items-center gap-2 sm:rounded-full sm:border sm:border-line sm:bg-surface sm:p-2 sm:pl-4 sm:shadow-lift">
         <div className="min-w-0 flex-1">
-          <p className="text-[15px] font-semibold tabular-nums">{count} selected</p>
+          <p className="truncate text-[15px] font-semibold whitespace-nowrap tabular-nums">
+            {count} selected
+          </p>
           <button
             type="button"
             className="text-xs font-medium text-muted hover:text-fg"
@@ -49,8 +54,27 @@ export function SelectionBar({
         >
           <Trash2 className="size-5" />
         </IconButton>
+        {highlights && (
+          <IconButton
+            label={
+              highlights.action === "keep"
+                ? "Keep selected in Highlights"
+                : "Remove selected from Highlights"
+            }
+            onClick={highlights.onClick}
+            disabled={count === 0 || busy}
+          >
+            {highlights.action === "keep" ? (
+              <Star className="size-5" />
+            ) : (
+              <StarOff className="size-5" />
+            )}
+          </IconButton>
+        )}
         <Button onClick={onDownload} disabled={count === 0 || busy}>
-          <Download className="size-4" /> Download
+          <Download className="size-4" />
+          {/* Just the icon on the narrowest phones, so the bar never wraps. */}
+          <span className="max-[419px]:sr-only">Download</span>
         </Button>
         <Button variant="soft" onClick={onCancel}>
           Done
