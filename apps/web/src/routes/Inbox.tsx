@@ -7,6 +7,7 @@ import { buttonClass } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import type { AthleteMe } from "../features/account/AccountDialog";
 import { RequireAthlete } from "../features/account/RequireAthlete";
+import { HighlightsCard } from "../features/highlights/HighlightsCard";
 import { EventCard } from "../features/inbox/EventCard";
 import { ExpiryNudge, isNearlyFull, StorageNudge } from "../features/inbox/Nudges";
 import { Mascot } from "../features/mascot/Mascot";
@@ -28,6 +29,9 @@ function InboxPage({ me }: { me: AthleteMe }) {
   // Hop+ on the website, where it's sold there.
   const getPlus =
     status?.plan === "free" && prices.data?.length ? () => setOffering(true) : undefined;
+  // With Hop+, or once it's ended while there are still some.
+  const highlights = status?.highlights?.clips ?? 0;
+  const showHighlights = status?.plan === "plus" || highlights > 0;
 
   return (
     <>
@@ -73,6 +77,7 @@ function InboxPage({ me }: { me: AthleteMe }) {
           </EmptyState>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {showHighlights && <HighlightsCard clips={highlights} />}
             {hops.data?.map((hop) => (
               <EventCard key={hop.id} hop={hop} color={me.color} live={hop.id === me.activeHopId} />
             ))}

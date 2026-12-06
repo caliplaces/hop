@@ -1,5 +1,5 @@
 import type { PlanStatus } from "@hop/shared";
-import { ClockAlert, HardDrive } from "lucide-react";
+import { ClockAlert, HardDrive, Star } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "../../components/ui/Button";
 import { formatBytes } from "../../lib/format";
@@ -66,6 +66,41 @@ export function ExpiryNudge({
     >
       Download the ones you want, or get Hop+{onGetPlus ? "" : " in the Hop iPhone app"} to keep
       every clip for good.
+    </Nudge>
+  );
+}
+
+/**
+ * Hop+ has ended, and Highlights are left: they can't be changed, and they
+ * go `graceDays` after it ended (the day, once the athlete's been told).
+ */
+export function HighlightsNudge({
+  graceDays,
+  expiring,
+  onGetPlus,
+}: GetPlus & { graceDays: number; expiring: PlanStatus["expiring"] }) {
+  const leaving = expiring?.highlights ?? 0;
+  const where = onGetPlus ? "" : " in the Hop iPhone app";
+  if (expiring && leaving > 0) {
+    const when = leavingWhen(expiring.on);
+    return (
+      <Nudge
+        icon={<ClockAlert className="size-6 text-orange-500" />}
+        title={leaving === 1 ? `1 Highlight leaves ${when}` : `${leaving} Highlights leave ${when}`}
+        onGetPlus={onGetPlus}
+      >
+        Download the ones you want, or get Hop+ again{where} to keep them.
+      </Nudge>
+    );
+  }
+  return (
+    <Nudge
+      icon={<Star className="size-6 text-muted" />}
+      title="Your Hop+ has ended"
+      onGetPlus={onGetPlus}
+    >
+      Your Highlights stay for {graceDays} days after it ends, then they’re deleted. Download the
+      ones you want, or get Hop+ again{where} to keep them and add more.
     </Nudge>
   );
 }

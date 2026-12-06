@@ -40,6 +40,11 @@ const eventRoute = createRoute({
   path: "/app/events/$hopId",
   component: lazyRouteComponent(() => import("./routes/Event"), "Event"),
 });
+const highlightsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/app/highlights",
+  component: lazyRouteComponent(() => import("./routes/Highlights"), "Highlights"),
+});
 const onboardingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/app/onboarding",
@@ -114,6 +119,7 @@ const routeTree = rootRoute.addChildren([
   landingRoute,
   inboxRoute,
   eventRoute,
+  highlightsRoute,
   onboardingRoute,
   myHopRoute,
   hopsRoute,

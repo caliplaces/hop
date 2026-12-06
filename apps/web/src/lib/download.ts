@@ -38,13 +38,22 @@ export async function downloadUrls(ids: string[]): Promise<Map<string, string>> 
 
 /** Every file in the inbox (or one hop), not just the pages loaded on screen. */
 export async function listAllFiles(hopId: string | null): Promise<InboxFile[]> {
+  return listAll("/me/files", hopId ? { hopId } : {});
+}
+
+/** Every clip in the athlete's Highlights. */
+export async function listAllHighlights(): Promise<InboxFile[]> {
+  return listAll("/me/highlights", {});
+}
+
+/** Every page of a list of clips, one after another. */
+async function listAll(path: string, query: Record<string, string>): Promise<InboxFile[]> {
   const all: InboxFile[] = [];
   let cursor: string | null = null;
   do {
-    const params = new URLSearchParams();
-    if (hopId) params.set("hopId", hopId);
+    const params = new URLSearchParams(query);
     if (cursor) params.set("cursor", cursor);
-    const page: InboxPage = await api<InboxPage>(`/me/files?${params}`);
+    const page: InboxPage = await api<InboxPage>(`${path}?${params}`);
     all.push(...page.files);
     cursor = page.nextCursor;
   } while (cursor);
