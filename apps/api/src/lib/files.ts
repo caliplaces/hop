@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { type FileRow, files } from "../db/schema";
 import type { Env } from "../env";
@@ -22,6 +22,14 @@ export const HOLD_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export const goneStatus = (now: number) =>
   sql<"held" | "deleting">`case when ${files.heldUntil} > ${now} then 'held' else 'deleting' end`;
+
+/**
+ * SQL: the athlete's Highlights, the finished clips they kept. Read through
+ * files_kept_idx: the unary + keeps SQLite off the status indexes, which
+ * hold every clip of theirs.
+ */
+export const keptBy = (userId: string) =>
+  and(eq(files.ownerId, userId), isNotNull(files.keptAt), sql`+${files.status} = 'complete'`);
 
 /**
  * Delete a file durably. The row is first marked "deleting" (which also stops

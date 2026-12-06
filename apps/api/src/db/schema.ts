@@ -61,6 +61,13 @@ export const users = sqliteTable(
     /** When they confirmed their public profile, so the app asks only once. */
     profileReviewedAt: integer("profile_reviewed_at"),
     /**
+     * When the API last saw them with Hop+ (refreshed hourly by the expiry
+     * run, and whenever they keep a clip): the clock Highlights' grace runs
+     * on, which a refund or a subscription moving to another account can't
+     * take back. See lib/plans.ts, plusGoneSinceSql.
+     */
+    plusSeenAt: integer("plus_seen_at"),
+    /**
      * When they deleted their account. The row stays as a tombstone with
      * nothing personal left, keeping only the handle, so nobody else can claim
      * it and receive clips sent to their old link. See lib/accounts.ts.
@@ -184,6 +191,12 @@ export const files = sqliteTable(
      */
     expiryNoticeBatch: integer("expiry_notice_batch"),
     expiryGoesAt: integer("expiry_goes_at"),
+    /**
+     * When the athlete put the clip in their Highlights, a Hop+ feature;
+     * null when it isn't in them. Highlights outlast Hop+ by a while, then
+     * go like expiring free clips (see src/expiry.ts).
+     */
+    keptAt: integer("kept_at"),
   },
   (t) => [
     index("files_owner_status_activity_idx").on(t.ownerId, t.status, t.lastActivityAt),
@@ -214,6 +227,8 @@ export const files = sqliteTable(
       .where(sql`${t.expiryNoticeBatch} is not null`),
     // Clips that may go, by when.
     index("files_goes_idx").on(t.expiryGoesAt).where(sql`${t.expiryGoesAt} is not null`),
+    // An athlete's Highlights, newest first.
+    index("files_kept_idx").on(t.ownerId, t.createdAt).where(sql`${t.keptAt} is not null`),
   ],
 );
 
@@ -498,6 +513,8 @@ export const expiryNotices = sqliteTable(
     batch: integer("batch").notNull(),
     /** How many clips it names, fixed at the claim so a retry says the same. */
     clips: integer("clips").notNull(),
+    /** How many of those are Highlights, fixed at the claim too. */
+    highlights: integer("highlights").notNull().default(0),
     /** When they go: after the day it names has ended in every time zone. */
     goesAt: integer("goes_at").notNull(),
     attempts: integer("attempts").notNull().default(0),

@@ -1,5 +1,11 @@
-import { appleTransactionSchema, HOP_PLUS_PRODUCT_IDS, PLANS, type PlanStatus } from "@hop/shared";
-import { and, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
+import {
+  appleTransactionSchema,
+  HIGHLIGHTS_GRACE_DAYS,
+  HOP_PLUS_PRODUCT_IDS,
+  PLANS,
+  type PlanStatus,
+} from "@hop/shared";
+import { and, count, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -14,6 +20,7 @@ import {
   type AppleTransaction,
   verifyAppleSigned,
 } from "../lib/apple";
+import { keptBy } from "../lib/files";
 import { fail } from "../lib/http";
 import { activeSubscription } from "../lib/plans";
 import { currentUser, requireUser } from "../lib/session";
@@ -229,13 +236,15 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
     .get();
   const revision = fresh?.revision ?? 0;
   const now = Date.now();
-  const [subscription, used, token, webBilling] = await Promise.all([
+  const [subscription, used, highlights, token, webBilling] = await Promise.all([
     activeSubscription(db, user.id, now),
     db
       .select({ bytes: sql<number>`coalesce(sum(${files.size}), 0)` })
       .from(files)
       .where(and(eq(files.ownerId, user.id), eq(files.status, "complete")))
       .get(),
+    // Read through files_kept_idx.
+    db.select({ clips: count() }).from(files).where(keptBy(user.id)).get(),
     appAccountToken(db, user),
     hasWebBilling(env, db, user.id, fresh?.customer ?? null),
   ]);
@@ -262,6 +271,7 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
     plans: PLANS,
     revision,
     expiring: subscription ? null : await expiring(db, user.id),
+    highlights: { clips: highlights?.clips ?? 0, graceDays: HIGHLIGHTS_GRACE_DAYS },
   };
 }
 

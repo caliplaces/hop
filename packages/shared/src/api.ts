@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { COLOR_IDS, type ColorId } from "./colors";
-import { MAX_FILE_BYTES, MAX_PARTS_PER_SIGN_REQUEST, MIN_FILE_BYTES } from "./limits";
+import {
+  MAX_FILE_BYTES,
+  MAX_HIGHLIGHTS_PER_REQUEST,
+  MAX_PARTS_PER_SIGN_REQUEST,
+  MIN_FILE_BYTES,
+} from "./limits";
 
 /** An emoji, with any colour or skin-tone modifiers, and others joined to it. */
 const EMOJI =
@@ -248,9 +253,22 @@ export type InboxFile = {
   contributorVerified: boolean;
   note: string | null;
   createdAt: number;
+  /**
+   * In the athlete's Highlights. Servers from before Highlights leave it
+   * out: not kept.
+   */
+  kept?: boolean;
 };
 
 export type InboxPage = { files: InboxFile[]; nextCursor: string | null };
+
+/** Clips to add to, or remove from, Highlights: the athlete's own, finished ones. */
+export const highlightsSchema = z.object({
+  ids: z.array(z.string().min(1).max(64)).min(1).max(MAX_HIGHLIGHTS_PER_REQUEST),
+});
+
+/** Which of the clips asked for are now in Highlights, or now out of them. */
+export type HighlightsChange = { ids: string[] };
 
 /**
  * Registers Event mode's push token (the URL's last segment, URL-encoded) so
@@ -329,9 +347,16 @@ export type PlanStatus = {
    * Free-plan clips the athlete has been told are leaving: how many, the day
    * the first notice named (`on`, YYYY-MM-DD), and when those may go (ms
    * since 1970), which is after that day has ended in every time zone. Null
-   * when none are, as always with Hop+.
+   * when none are, as always with Hop+. `highlights` says how many of them
+   * are Highlights (servers from before Highlights leave it out).
    */
-  expiring: { clips: number; on: string; at: number } | null;
+  expiring: { clips: number; on: string; at: number; highlights?: number } | null;
+  /**
+   * The athlete's Highlights: how many clips, and how many days they're kept
+   * after Hop+ ends. Without Hop+ they can't be changed, only looked at,
+   * saved and deleted. Servers from before Highlights leave it out.
+   */
+  highlights?: { clips: number; graceDays: number };
 };
 
 /** A Hop+ price on the website, from Stripe: `amount` in the currency's minor unit (cents). */
