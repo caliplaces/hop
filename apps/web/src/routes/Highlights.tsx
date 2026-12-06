@@ -82,12 +82,13 @@ function HighlightsPage({ me }: { me: AthleteMe }) {
   const deleteFromViewer = async (file: InboxFile) => {
     if (await actions.remove([file.id])) moveOnFrom([file.id]);
   };
-  // Here, a kept clip is only ever taken out, and it leaves the list.
+  // Here, a kept clip is only ever taken out, and it leaves the list at
+  // once, so the viewer moves on to the next one first. Should taking it out
+  // fail, it comes back to the list, a swipe away.
   const unkeepFromViewer = async (file: InboxFile) => {
-    const ids = files.map((f) => f.id);
-    if (await highlights.change([file.id], false)) {
-      setViewingId((current) => (current ? viewingAfter(ids, current, new Set([file.id])) : null));
-    }
+    if (highlights.busy) return;
+    moveOnFrom([file.id]);
+    await highlights.change([file.id], false);
   };
 
   const downloadAll = () =>

@@ -1,4 +1,9 @@
-import type { HighlightsChange, InboxFile, InboxPage } from "@hop/shared";
+import {
+  type HighlightsChange,
+  type InboxFile,
+  type InboxPage,
+  MAX_HIGHLIGHTS_PER_REQUEST,
+} from "@hop/shared";
 import {
   type InfiniteData,
   type QueryClient,
@@ -38,6 +43,22 @@ function markKept(queryClient: QueryClient, ids: Set<string>, kept: boolean) {
   }
 }
 
+/** Every list and cover of clips: what keeping changes. */
+const SHOWING = [["files"], ["cover"], ["highlights"]];
+
+/** Keeps the clips (or takes them out), 100 at a time; answers with those changed. */
+async function send(ids: string[], keep: boolean): Promise<string[]> {
+  const changed: string[] = [];
+  for (let i = 0; i < ids.length; i += MAX_HIGHLIGHTS_PER_REQUEST) {
+    const result = await api<HighlightsChange>(`/me/highlights/${keep ? "add" : "remove"}`, {
+      method: "POST",
+      json: { ids: ids.slice(i, i + MAX_HIGHLIGHTS_PER_REQUEST) },
+    });
+    changed.push(...result.ids);
+  }
+  return changed;
+}
+
 /** "Kept in Highlights", "Removed 3 clips from Highlights". */
 function changed(count: number, keep: boolean): string {
   const clips = count === 1 ? "" : ` ${count} clips`;
@@ -72,13 +93,17 @@ export function useHighlights() {
   };
 
   const mutation = useMutation({
-    mutationFn: ({ ids, keep }: { ids: string[]; keep: boolean }) =>
-      api<HighlightsChange>(`/me/highlights/${keep ? "add" : "remove"}`, {
-        method: "POST",
-        json: { ids },
-      }),
-    onMutate: ({ ids, keep }) => markKept(queryClient, new Set(ids), keep),
-    onSuccess: (result, { keep }) => toast(changed(result.ids.length, keep)),
+    mutationFn: ({ ids, keep }: { ids: string[]; keep: boolean }) => send(ids, keep),
+    onMutate: async ({ ids, keep }) => {
+      // A read already on its way would land on top with the old stars.
+      await Promise.all(SHOWING.map((queryKey) => queryClient.cancelQueries({ queryKey })));
+      markKept(queryClient, new Set(ids), keep);
+    },
+    onSuccess: (ids, { keep }) => {
+      // Again, over any read that came back meanwhile from before the change.
+      markKept(queryClient, new Set(ids), keep);
+      toast(changed(ids.length, keep));
+    },
     onError: (error) => {
       // What's on show was marked ahead of the answer: back to the truth.
       queryClient.invalidateQueries({ queryKey: ["files"] });
