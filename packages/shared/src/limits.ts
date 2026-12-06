@@ -36,6 +36,17 @@ export const PLANS = {
 export type PlanId = keyof typeof PLANS;
 
 /**
+ * Highlights are the clips an athlete chose to keep, a Hop+ feature. When
+ * Hop+ ends they can't add or remove any, and they're kept at least this many
+ * days more. Then they go, like expiring free clips: never without an email
+ * a week ahead that reached the athlete. See "Highlights" in the API README.
+ */
+export const HIGHLIGHTS_GRACE_DAYS = 15;
+
+/** How many clips one request can add to or remove from Highlights. */
+export const MAX_HIGHLIGHTS_PER_REQUEST = 100;
+
+/**
  * Before a free-plan clip expires, its athlete is emailed at least this many
  * days ahead (and told on their phone too, if they turned notifications on),
  * and usually again the day before. No clip goes without that email having

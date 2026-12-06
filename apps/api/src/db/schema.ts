@@ -184,6 +184,12 @@ export const files = sqliteTable(
      */
     expiryNoticeBatch: integer("expiry_notice_batch"),
     expiryGoesAt: integer("expiry_goes_at"),
+    /**
+     * When the athlete put the clip in their Highlights, a Hop+ feature;
+     * null when it isn't in them. Highlights outlast Hop+ by a while, then
+     * go like expiring free clips (see src/expiry.ts).
+     */
+    keptAt: integer("kept_at"),
   },
   (t) => [
     index("files_owner_status_activity_idx").on(t.ownerId, t.status, t.lastActivityAt),
@@ -214,6 +220,8 @@ export const files = sqliteTable(
       .where(sql`${t.expiryNoticeBatch} is not null`),
     // Clips that may go, by when.
     index("files_goes_idx").on(t.expiryGoesAt).where(sql`${t.expiryGoesAt} is not null`),
+    // An athlete's Highlights, newest first.
+    index("files_kept_idx").on(t.ownerId, t.createdAt).where(sql`${t.keptAt} is not null`),
   ],
 );
 
@@ -498,6 +506,8 @@ export const expiryNotices = sqliteTable(
     batch: integer("batch").notNull(),
     /** How many clips it names, fixed at the claim so a retry says the same. */
     clips: integer("clips").notNull(),
+    /** How many of those are Highlights, fixed at the claim too. */
+    highlights: integer("highlights").notNull().default(0),
     /** When they go: after the day it names has ended in every time zone. */
     goesAt: integer("goes_at").notNull(),
     attempts: integer("attempts").notNull().default(0),
