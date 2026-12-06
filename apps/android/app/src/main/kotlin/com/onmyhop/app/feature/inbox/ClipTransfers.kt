@@ -28,9 +28,10 @@ import java.io.IOException
 import java.io.OutputStream
 
 /**
- * Saving a clip to the phone's gallery, or downloading it to share, one at
- * a time. Clips can be gigabytes, so a transfer runs in the app's own scope
- * (leaving the viewer doesn't cut it short) and reports its progress.
+ * Saving clips to the phone's gallery, or downloading them to share: one
+ * transfer at a time, of one clip or of several chosen together. Clips can
+ * be gigabytes, so a transfer runs in the app's own scope (leaving the
+ * screen doesn't cut it short) and reports its progress.
  *
  * Saves go through MediaStore into Movies/Hop or Pictures/Hop, which needs
  * no permission. The entry stays pending, hidden from other apps, until the
@@ -43,13 +44,16 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
     sealed interface Phase {
         /** How much has arrived, from 0 to 1, when the size is known. */
         data class Downloading(val fraction: Float?) : Phase
-        /** Finished. A share's file, ready for the share sheet, is [shared]. */
-        data class Done(val shared: Uri? = null) : Phase
+        /** Finished. A share's files, ready for the share sheet, are [shared]. */
+        data class Done(val shared: List<Uri> = emptyList()) : Phase
         data class Failed(val message: String?) : Phase
     }
 
-    data class Transfer(val clipId: String, val kind: Kind, val phase: Phase) {
+    data class Transfer(val clipIds: List<String>, val kind: Kind, val phase: Phase) {
         val isBusy: Boolean get() = phase is Phase.Downloading
+
+        /** Of this clip alone, as the viewer shows it. */
+        fun isOnly(clipId: String): Boolean = clipIds.singleOrNull() == clipId
     }
 
     private val _current = MutableStateFlow<Transfer?>(null)
@@ -58,37 +62,67 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
     private var job: Job? = null
     private val pending = context.getSharedPreferences("hop.transfers", Context.MODE_PRIVATE)
 
-    /** Saves the clip at the link [link] gives to the gallery. */
-    fun save(clip: Clip, link: suspend () -> String) = start(clip, Kind.Save, link) { url ->
-        saveToGallery(clip, url)
+    /** Saves the clips to the gallery, one after another, from the links [link] gives. */
+    fun save(clips: List<Clip>, link: suspend (Clip) -> String) = start(clips, Kind.Save) { clip, progress ->
+        saveToGallery(clip, link(clip), progress)
         null
     }
 
-    /** Downloads the clip to share it; the finished transfer holds its content URI, for the share sheet. */
-    fun share(clip: Clip, link: suspend () -> String) = start(clip, Kind.Share, link) { url ->
-        downloadToShare(clip, url)
+    /** Downloads the clips to share them; the finished transfer holds their content URIs, for the share sheet. */
+    fun share(clips: List<Clip>, link: suspend (Clip) -> String) = start(clips, Kind.Share) { clip, progress ->
+        downloadToShare(clip, link(clip), progress)
     }
 
-    private fun start(clip: Clip, kind: Kind, link: suspend () -> String, work: suspend (String) -> Uri?) {
-        if (_current.value?.isBusy == true) return
-        _current.value = Transfer(clip.id, kind, Phase.Downloading(null))
+    private fun start(clips: List<Clip>, kind: Kind, work: suspend (Clip, Progress) -> Uri?) {
+        if (clips.isEmpty() || _current.value?.isBusy == true) return
+        val ids = clips.map { it.id }
+        _current.value = Transfer(ids, kind, Phase.Downloading(null))
         job = scope.launch {
             try {
-                val shared = work(link())
-                _current.value = Transfer(clip.id, kind, Phase.Done(shared))
+                // The last share's files are no longer needed.
+                if (kind == Kind.Share) withContext(Dispatchers.IO) { sharedDir().deleteRecursively() }
+                val shared = mutableListOf<Uri>()
+                val overall = clips.sumOf { it.size }
+                var before = 0L
+                var shown = -1
+                for (clip in clips) {
+                    val uri = work(clip) { received, length ->
+                        // One clip by its own length; several by how far through them all.
+                        val fraction = when {
+                            clips.size == 1 -> length?.let { received.toFloat() / it }
+                            overall > 0 -> (before + received).toFloat() / overall
+                            else -> null
+                        }
+                        val percent = fraction?.let { (it * 100).toInt() } ?: -1
+                        if (percent != shown) {
+                            shown = percent
+                            _current.value = _current.value?.copy(phase = Phase.Downloading(fraction))
+                        }
+                    }
+                    uri?.let(shared::add)
+                    before += clip.size
+                }
+                _current.value = Transfer(ids, kind, Phase.Done(shared))
             } catch (error: CancellationException) {
                 _current.value = null
                 throw error
             } catch (error: Exception) {
-                _current.value = Transfer(clip.id, kind, Phase.Failed(error.message))
+                _current.value = Transfer(ids, kind, Phase.Failed(error.message))
             }
         }
     }
 
-    /** Forgets a finished or failed transfer, once it's been shown. */
-    fun dismiss(clipId: String) {
-        if (_current.value?.clipId == clipId && _current.value?.isBusy == false) _current.value = null
+    /** How much of a clip has arrived, and its whole length when known. */
+    private fun interface Progress {
+        fun report(received: Long, length: Long?)
     }
+
+    /**
+     * Takes a finished or failed transfer off, once it's shown. True only for
+     * the first screen to ask, so a share sheet opens once, whichever screens
+     * are watching.
+     */
+    fun finish(transfer: Transfer): Boolean = !transfer.isBusy && _current.compareAndSet(transfer, null)
 
     /** Stops whatever is under way: signing out, say. Its partial file goes. */
     fun cancel() {
@@ -108,7 +142,7 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
         }
     }
 
-    private suspend fun saveToGallery(clip: Clip, url: String) = withContext(Dispatchers.IO) {
+    private suspend fun saveToGallery(clip: Clip, url: String, progress: Progress) = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val (collection, folder) = when {
             clip.isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MOVIES
@@ -125,7 +159,7 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
         pending.edit(commit = true) { putBoolean(uri.toString(), true) }
         try {
             val out = resolver.openOutputStream(uri) ?: throw IOException("Couldn’t save to this phone.")
-            out.use { download(clip, url, it) }
+            out.use { download(clip, url, it, progress) }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (error: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
@@ -135,12 +169,11 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
         }
     }
 
-    private suspend fun downloadToShare(clip: Clip, url: String): Uri = withContext(Dispatchers.IO) {
-        // One shared file at a time: the last share's is no longer needed.
-        val dir = sharedDir().apply { deleteRecursively() }
-        val file = File(File(dir, clip.id).apply { mkdirs() }, safeFileName(clip.name, clip.mime))
+    private suspend fun downloadToShare(clip: Clip, url: String, progress: Progress): Uri = withContext(Dispatchers.IO) {
+        // Each in a folder of its own: clips can share a name.
+        val file = File(File(sharedDir(), clip.id).apply { mkdirs() }, safeFileName(clip.name, clip.mime))
         try {
-            file.outputStream().use { download(clip, url, it) }
+            file.outputStream().use { download(clip, url, it, progress) }
         } catch (error: Throwable) {
             file.delete()
             throw error
@@ -149,14 +182,13 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
     }
 
     /** Streams the clip's bytes, reporting progress as they arrive. */
-    private suspend fun download(clip: Clip, url: String, out: OutputStream) {
+    private suspend fun download(clip: Clip, url: String, out: OutputStream, progress: Progress) {
         val response = http.newCall(Request.Builder().url(url).build()).await()
         response.use {
             if (!it.isSuccessful) throw IOException("Couldn’t download this clip.")
             val total = it.body.contentLength().takeIf { length -> length > 0 } ?: clip.size.takeIf { size -> size > 0 }
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 8)
             var received = 0L
-            var shown = -1
             it.body.byteStream().use { input ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
@@ -164,11 +196,7 @@ class ClipTransfers(private val context: Context, private val http: OkHttpClient
                     if (read < 0) break
                     out.write(buffer, 0, read)
                     received += read
-                    val percent = total?.let { size -> (received * 100 / size).toInt() } ?: -1
-                    if (percent != shown) {
-                        shown = percent
-                        _current.value = _current.value?.copy(phase = Phase.Downloading(total?.let { size -> received.toFloat() / size }))
-                    }
+                    progress.report(received, total)
                 }
             }
         }

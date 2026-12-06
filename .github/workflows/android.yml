@@ -10,6 +10,7 @@ on:
       - "apps/android/**"
       - "packages/shared/src/colors.ts"
       - "packages/shared/src/handles.ts"
+      - "packages/shared/src/limits.ts"
       - ".github/workflows/android.yml"
   push:
     branches: [staging, main]
@@ -17,6 +18,7 @@ on:
       - "apps/android/**"
       - "packages/shared/src/colors.ts"
       - "packages/shared/src/handles.ts"
+      - "packages/shared/src/limits.ts"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 

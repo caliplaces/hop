@@ -49,6 +49,7 @@ import com.onmyhop.app.feature.account.DeleteAccountScreen
 import com.onmyhop.app.feature.account.EditProfileScreen
 import com.onmyhop.app.feature.inbox.ClipTransfers
 import com.onmyhop.app.feature.inbox.EventScreen
+import com.onmyhop.app.feature.inbox.HighlightsScreen
 import com.onmyhop.app.feature.inbox.InboxModel
 import com.onmyhop.app.feature.inbox.InboxTab
 import com.onmyhop.app.feature.inbox.ViewerScreen
@@ -82,12 +83,16 @@ private data object DeleteAccountKey : NavKey
 private data class EventKey(val hopId: String) : NavKey
 
 @Serializable
+private data object HighlightsKey : NavKey
+
+/** A clip in an event's list, or in Highlights' when [hopId] is [InboxModel.HIGHLIGHTS]. */
+@Serializable
 private data class ViewerKey(val hopId: String, val clipId: String) : NavKey
 
 /**
  * The signed-in app: the inbox and the athlete's own link, an event's clips
- * and the viewer above them, and the account. Event cards open into their
- * clips with Material's container transform.
+ * (or Highlights) and the viewer above them, and the account. Cards open
+ * into their clips with Material's container transform.
  */
 @Composable
 fun HomeScreen(session: Session, transfers: ClipTransfers, eventMode: EventMode, links: HopLinks, push: Push) {
@@ -153,6 +158,7 @@ fun HomeScreen(session: Session, transfers: ClipTransfers, eventMode: EventMode,
                             inbox = inbox,
                             openAccount = { backStack.add(AccountKey) },
                             openEvent = { backStack.add(EventKey(it)) },
+                            openHighlights = { backStack.add(HighlightsKey) },
                             openQr = { backStack.add(QrKey) },
                             eventMode = eventMode,
                             openStage = { backStack.showOnTop(EventStageKey) },
@@ -184,8 +190,18 @@ fun HomeScreen(session: Session, transfers: ClipTransfers, eventMode: EventMode,
                             hopId = key.hopId,
                             model = inbox,
                             session = session,
+                            transfers = transfers,
                             onBack = { backStack.remove(key) },
                             openClip = { backStack.add(ViewerKey(key.hopId, it)) },
+                        )
+                    }
+                    entry<HighlightsKey> {
+                        HighlightsScreen(
+                            model = inbox,
+                            session = session,
+                            transfers = transfers,
+                            onBack = { backStack.remove(HighlightsKey) },
+                            openClip = { backStack.add(ViewerKey(InboxModel.HIGHLIGHTS, it)) },
                         )
                     }
                     entry<ViewerKey> { key -> ViewerScreen(key.hopId, key.clipId, inbox, transfers, onBack = { backStack.remove(key) }) }
@@ -210,6 +226,7 @@ private fun Tabs(
     inbox: InboxModel,
     openAccount: () -> Unit,
     openEvent: (String) -> Unit,
+    openHighlights: () -> Unit,
     openQr: () -> Unit,
     eventMode: EventMode,
     openStage: () -> Unit,
@@ -229,7 +246,7 @@ private fun Tabs(
         },
     ) {
         when (tab) {
-            Tab.Inbox -> InboxTab(inbox, session, push, accountButton, openEvent)
+            Tab.Inbox -> InboxTab(inbox, session, push, accountButton, openEvent, openHighlights)
             Tab.MyHop -> MyHopTab(session, inbox, accountButton, openQr, eventMode, openStage)
         }
     }
