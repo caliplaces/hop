@@ -928,6 +928,43 @@ describe("Highlights, once Hop+ ends", () => {
     expect((await row(kept))?.status).toBe("deleting");
   });
 
+  for (const [what, change] of [
+    ["refunded", { revokedAt: NOW - DAY }],
+    ["unpaid on Stripe, which ends it at the period's start", { expiresAt: NOW - 40 * DAY }],
+    ["moved to another account with the Apple ID", { userId: "alex" }],
+  ] as const) {
+    it(`count their 15 days from when Hop+ was last seen: ${what}`, async () => {
+      await plus("bea", NOW + 30 * DAY);
+      const kept = await keep(await clip("bea", 2 * DAY));
+      // The last run to see Bea with Hop+ (of many), before it was…
+      const seen = NOW - HIGHLIGHTS_NOTICE_AFTER_MS + HOUR;
+      await runAt(seen - 5 * DAY, seen - 30 * MIN, seen);
+      await db.update(subscriptions).set(change);
+      await runAt(NOW);
+      expect(emails).toEqual([]);
+      await runAt(NOW + HOUR);
+      expect(emails.map((email) => email.subject)).toEqual([
+        "1 clip leaves your Highlights on Monday 23 November",
+      ]);
+      expect(GOES - seen).toBeGreaterThan(HIGHLIGHTS_GRACE_MS);
+      expect(await expireClips(db, GOES)).toBe(1);
+      expect((await row(kept))?.status).toBe("deleting");
+    });
+  }
+
+  it("go no sooner than 15 days after Hop+ was last seen, whatever their notice said", async () => {
+    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
+    const kept = await keep(await clip("bea", 2 * DAY));
+    await runAt(NOW);
+    // Seen with Hop+ since, by a run that didn't clear the notice.
+    const seen = GOES - DAY;
+    await db.update(users).set({ plusSeenAt: seen }).where(eq(users.id, "bea"));
+    expect(await expireClips(db, GOES)).toBe(0);
+    expect(await expireClips(db, seen + HIGHLIGHTS_GRACE_MS - MIN)).toBe(0);
+    expect(await expireClips(db, seen + HIGHLIGHTS_GRACE_MS + MIN)).toBe(1);
+    expect((await row(kept))?.status).toBe("deleting");
+  });
+
   it("are a week from their notice: 15 days after Hop+", () => {
     expect(HIGHLIGHTS_GRACE_MS).toBe(15 * DAY);
     expect(HIGHLIGHTS_NOTICE_AFTER_MS + NOTICE_MS).toBe(HIGHLIGHTS_GRACE_MS);
@@ -1428,11 +1465,17 @@ describe("housekeeping", () => {
 });
 
 describe("the queries", () => {
-  /** Expiry's own statements, each with SQLite's plan for it. */
+  /** Expiry's own statements (and noting who has Hop+), each with SQLite's plan for it. */
   async function plans() {
     const seen = new Map<string, string[]>();
     for (const { query, params } of queries) {
-      if (!/expiry_/.test(query) || /^(EXPLAIN|ANALYZE)/.test(query) || seen.has(query)) continue;
+      if (
+        !/expiry_|plus_seen_at/.test(query) ||
+        /^(EXPLAIN|ANALYZE)/.test(query) ||
+        seen.has(query)
+      ) {
+        continue;
+      }
       const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${query}`)
         .bind(...params)
         .all<{ detail: string }>();

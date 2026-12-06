@@ -61,6 +61,13 @@ export const users = sqliteTable(
     /** When they confirmed their public profile, so the app asks only once. */
     profileReviewedAt: integer("profile_reviewed_at"),
     /**
+     * When the API last saw them with Hop+ (refreshed hourly by the expiry
+     * run, and whenever they keep a clip): the clock Highlights' grace runs
+     * on, which a refund or a subscription moving to another account can't
+     * take back. See lib/plans.ts, plusGoneSinceSql.
+     */
+    plusSeenAt: integer("plus_seen_at"),
+    /**
      * When they deleted their account. The row stays as a tombstone with
      * nothing personal left, keeping only the handle, so nobody else can claim
      * it and receive clips sent to their old link. See lib/accounts.ts.

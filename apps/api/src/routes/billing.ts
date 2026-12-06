@@ -5,7 +5,7 @@ import {
   PLANS,
   type PlanStatus,
 } from "@hop/shared";
-import { and, count, eq, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, count, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -20,6 +20,7 @@ import {
   type AppleTransaction,
   verifyAppleSigned,
 } from "../lib/apple";
+import { keptBy } from "../lib/files";
 import { fail } from "../lib/http";
 import { activeSubscription } from "../lib/plans";
 import { currentUser, requireUser } from "../lib/session";
@@ -243,11 +244,7 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
       .where(and(eq(files.ownerId, user.id), eq(files.status, "complete")))
       .get(),
     // Read through files_kept_idx.
-    db
-      .select({ clips: count() })
-      .from(files)
-      .where(and(eq(files.ownerId, user.id), isNotNull(files.keptAt), eq(files.status, "complete")))
-      .get(),
+    db.select({ clips: count() }).from(files).where(keptBy(user.id)).get(),
     appAccountToken(db, user),
     hasWebBilling(env, db, user.id, fresh?.customer ?? null),
   ]);

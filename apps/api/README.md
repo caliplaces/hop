@@ -298,13 +298,13 @@ The iPhone app registers its push token with `PUT /api/me/devices/:token { envir
 
 Highlights are the clips an athlete chose to keep, across all their events: a Hop+ feature. A clip in them has `files.kept_at` set. It's the same clip as in the inbox, not a copy, so it counts once toward storage.
 
-- `GET /api/me/highlights?cursor=&limit=` lists them newest first, paged like the inbox (`InboxPage`). Inbox clips say whether they're in Highlights (`kept`), and the plan counts them (`highlights: { clips, graceDays }`).
-- `POST /api/me/highlights/add { ids }` and `POST /api/me/highlights/remove { ids }` (at most 100 at a time) answer with the IDs now in, or now out. Only the athlete's own finished clips count; any others are left out.
+- `GET /api/me/highlights?cursor=&limit=` lists them newest first, paged like the inbox (`InboxPage`). Inbox clips say whether they're in Highlights (`kept`), and the plan counts them (`highlights: { clips, graceDays }`). Both read through `files_kept_idx`, which `highlights.test.ts` checks with `EXPLAIN QUERY PLAN`.
+- `POST /api/me/highlights/add { ids }` and `POST /api/me/highlights/remove { ids }` (at most 100 at a time) answer with the IDs now in, or now out (remove leaves out clips that weren't in Highlights). Only the athlete's own finished clips count; any others are left out. The IDs are bound as one JSON array (`inJsonList` in `src/db/index.ts`), as D1 allows only 100 bound values in a statement.
 - Both need Hop+ now, checked again in the same statement that changes the clips. Without it they answer `403 hop_plus_required`.
-- **When Hop+ ends**, Highlights can't be changed, only looked at, saved and deleted. They're kept at least `HIGHLIGHTS_GRACE_DAYS` (15) more, then go the way expiring free clips do:
+- **When Hop+ ends**, Highlights can't be changed, only looked at, saved and deleted. They're kept at least `HIGHLIGHTS_GRACE_DAYS` (15) more, then go the way expiring free clips do. "When Hop+ ended" is the later of what the athlete's subscriptions say and when the API last saw them with Hop+ (`users.plus_seen_at`: noted hourly by the expiry run, and whenever they keep a clip). The subscriptions alone can say it ended sooner than it did: a refund revokes it, a Stripe subscription left unpaid ends at the start of its period, and Hop+ can move to another account with the Apple ID.
   - a notice a week ahead, claimed 8 days after Hop+ ended, whatever the clips' age. Free-plan clips still wait out the month (`LAPSE_MARGIN_MS`);
   - a notice can cover both kinds. It says how many of its clips are Highlights (`expiry_notices.highlights`, and `expiring.highlights` in the plan), and its email says where they leave from: "your Highlights", or "your Hop" when it's both;
-  - removal checks again that the notice was given and that the athlete hasn't had Hop+ in the last 15 days;
+  - removal checks again that the notice was given and that the athlete hasn't had (or been seen with) Hop+ in the last 15 days;
   - the same rule as everywhere: nothing goes without an email that reached the athlete.
 - Hop+ coming back clears their notices, as it does for any clip.
 

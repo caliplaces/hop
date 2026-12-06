@@ -30,7 +30,7 @@ import { isSuppressed } from "./email/suppressions";
 import type { Env } from "./env";
 import { goneStatus } from "./lib/files";
 import { pushToPhones } from "./lib/phones";
-import { hasPlusSql } from "./lib/plans";
+import { hasPlusSql, notePlusSeen, plusGoneSinceSql } from "./lib/plans";
 
 /**
  * Free-plan expiry. Free clips are kept for PLANS.free.retentionDays (30),
@@ -67,7 +67,13 @@ import { hasPlusSql } from "./lib/plans";
  * go the same way, but on their own clock: whatever their age, once Hop+
  * has ended HIGHLIGHTS_GRACE_DAYS ago. Their notice is claimed a week
  * before that (HIGHLIGHTS_NOTICE_AFTER_MS), so they never go sooner; like
- * any other notice, it has to reach the athlete first.
+ * any other notice, it has to reach the athlete first. When Hop+ ended is
+ * when the API last saw the athlete with it, as well as by their
+ * subscriptions (plusGoneSinceSql), so a refund, or Hop+ moving to another
+ * account, doesn't shorten the 15 days: each run notes who has Hop+ first.
+ * That note may be an hour (and a run) behind, but a notice's clips go at
+ * least seven and a half days after its claim: more than 15 days and 10
+ * hours after Hop+ ended.
  *
  * The state is in expiry_notices (one row per athlete and batch) and on each
  * clip: files.expiry_notice_batch (claimed into that notice) and
@@ -192,7 +198,7 @@ function dueClips(userId: string, now: number): SQL {
       and ${files.keptAt} is not null
       and +${files.status} = 'complete'
       and ${files.expiryNoticeBatch} is null
-      and not ${hasPlusSql(userId, now - HIGHLIGHTS_NOTICE_AFTER_MS)}
+      and ${plusGoneSinceSql(userId, now - HIGHLIGHTS_NOTICE_AFTER_MS)}
   )`;
 }
 
@@ -212,6 +218,7 @@ export async function remindOfExpiry(env: Env, now = Date.now()): Promise<void> 
   const db = getDb(env.DB);
   const started = Date.now();
   const inBudget = () => Date.now() - started < RUN_BUDGET_MS;
+  await notePlusSeen(db, now);
   await keepForHopPlus(db, now);
   await claimNotices(db, now);
   const given = await sendNotices(env, db, now, inBudget);
@@ -258,7 +265,7 @@ async function claimNotices(db: Db, now: number) {
               and ${files.expiryNoticeBatch} is null
               and ${files.completedAt} <= ${dueBy(now)}
           ))
-          or (not ${hasPlusSql(users.id, now - HIGHLIGHTS_NOTICE_AFTER_MS)} and exists (
+          or (${plusGoneSinceSql(users.id, now - HIGHLIGHTS_NOTICE_AFTER_MS)} and exists (
             -- Read through files_kept_idx, as in dueClips.
             select 1 from ${files}
             where ${files.ownerId} = ${users.id}
@@ -678,7 +685,7 @@ export async function expireClips(db: Db, now = Date.now(), limit = 5000): Promi
           (${files.completedAt} <= ${now - RETENTION_MS}
             and not ${hasPlusSql(files.ownerId, now - LAPSE_MARGIN_MS)})
           or (${files.keptAt} is not null
-            and not ${hasPlusSql(files.ownerId, now - HIGHLIGHTS_GRACE_MS)})
+            and ${plusGoneSinceSql(files.ownerId, now - HIGHLIGHTS_GRACE_MS)})
         )`,
       ),
     )

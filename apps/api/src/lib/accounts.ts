@@ -112,6 +112,7 @@ export function erasure(db: Db, owned: Owned, now: number) {
         emailNewClips: false,
         pushNewClips: false,
         profileReviewedAt: null,
+        plusSeenAt: null,
         updatedAt: now,
       })
       .where(
@@ -127,6 +128,7 @@ export function erasure(db: Db, owned: Owned, now: number) {
             isNotNull(users.appAccountToken),
             isNotNull(users.stripeCustomerId),
             isNotNull(users.profileReviewedAt),
+            isNotNull(users.plusSeenAt),
             eq(users.emailNewClips, true),
             eq(users.pushNewClips, true),
           ),

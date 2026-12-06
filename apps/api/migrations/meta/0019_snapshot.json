@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2b0f406a-6803-4837-b946-6a3a44519e87",
+  "id": "3f5c3442-11c7-46c7-a399-9a0d2e7d4989",
   "prevId": "ce340196-b4fd-40c4-b078-e4aee92967a9",
   "tables": {
     "block_keys": {
@@ -1509,6 +1509,13 @@
         },
         "profile_reviewed_at": {
           "name": "profile_reviewed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "plus_seen_at": {
+          "name": "plus_seen_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

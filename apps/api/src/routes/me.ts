@@ -18,10 +18,10 @@ import {
   updateHopSchema,
   updateProfileSchema,
 } from "@hop/shared";
-import { and, desc, eq, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
-import { type Db, getDb } from "../db";
+import { type Db, getDb, inJsonList } from "../db";
 import { type FileRow, files, hops, users } from "../db/schema";
 import { sendAccountDeletedEmail } from "../email/account-deleted";
 import { isSuppressed } from "../email/suppressions";
@@ -479,7 +479,9 @@ export const meRoutes = new Hono<AppEnv>()
     const rows = await getDb(c.env.DB)
       .select()
       .from(files)
-      .where(and(inArray(files.id, ids), eq(files.ownerId, user.id), eq(files.status, "complete")));
+      .where(
+        and(inJsonList(files.id, ids), eq(files.ownerId, user.id), eq(files.status, "complete")),
+      );
     const urls = await Promise.all(
       rows.map(async (f) => ({
         id: f.id,
