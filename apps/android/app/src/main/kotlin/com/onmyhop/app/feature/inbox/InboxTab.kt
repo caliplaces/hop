@@ -57,7 +57,10 @@ import com.onmyhop.app.design.ReadableWidth
 import com.onmyhop.app.design.athlete
 import com.onmyhop.app.design.sharedContainer
 
-/** Every event people sent clips to, each a card with its latest clips as the cover. */
+/**
+ * Every event people sent clips to, each a card with its latest clips as the
+ * cover, after Highlights' card (with Hop+, or while some are left from it).
+ */
 @Composable
 fun InboxTab(
     model: InboxModel,
@@ -65,6 +68,7 @@ fun InboxTab(
     push: Push,
     accountButton: @Composable () -> Unit,
     openEvent: (String) -> Unit,
+    openHighlights: () -> Unit,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -116,6 +120,17 @@ fun InboxTab(
                         // For whoever wants to hear of new clips, and on the free plan to hear before any leave.
                         if (state.me?.pushNewClips == true || plan.isFree) {
                             item(key = "notifications") { NotificationsNudge(push, plan.isFree) }
+                        }
+                    }
+                    if (model.showsHighlights) {
+                        item(key = "highlights") {
+                            HighlightsCard(
+                                cover = model.highlightsCover,
+                                clips = model.plan?.highlightClips ?: 0,
+                                color = athlete,
+                                onOpen = openHighlights,
+                                modifier = Modifier.animateItem(),
+                            )
                         }
                     }
                     items(model.hops, key = { it.id }) { hop ->

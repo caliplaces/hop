@@ -5,6 +5,7 @@ import com.onmyhop.app.feature.inbox.InboxModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -38,18 +39,30 @@ class InboxModelTest {
     /** Replies by path held back until the test lets them go. */
     private val holds = ConcurrentHashMap<String, CountDownLatch>()
 
+    /** Failures by path: a status and its body. */
+    private val errors = ConcurrentHashMap<String, Pair<Int, String>>()
+
+    /** Paths that answer with the ids they were sent, as keeping every clip asked for does. */
+    private val echoes = ConcurrentHashMap.newKeySet<String>()
+
     @Before
     fun start() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val key = request.url.encodedPath + (request.url.encodedQuery?.let { "?$it" } ?: "")
+                val sent = request.body?.utf8() ?: ""
+                recorded += request.url.encodedPath to sent
+                // What the server says is settled as the request arrives; a hold only delays the answer.
+                val error = errors[key]
+                val first = firstReplies.remove(key)
+                val body = first?.first
+                    ?: if (key in echoes) """{"ids":${sent.substringAfter(":").substringBeforeLast("}")}}""" else null
+                    ?: replies[key] ?: replies[request.url.encodedPath]
                 holds[key]?.await(5, TimeUnit.SECONDS)
-                firstReplies.remove(key)?.let { (body, delay) ->
-                    Thread.sleep(delay)
-                    return MockResponse.Builder().setHeader("Content-Type", "application/json").body(body).build()
-                }
-                val body = replies[key] ?: replies[request.url.encodedPath] ?: return MockResponse.Builder().code(404).body("""{"error":"not_found"}""").build()
+                first?.let { Thread.sleep(it.second) }
+                if (error != null) return MockResponse.Builder().code(error.first).setHeader("Content-Type", "application/json").body(error.second).build()
+                if (body == null) return MockResponse.Builder().code(404).body("""{"error":"not_found"}""").build()
                 return MockResponse.Builder().setHeader("Content-Type", "application/json").body(body).build()
             }
         }
@@ -71,8 +84,18 @@ class InboxModelTest {
     private fun hop(id: String, createdAt: Long, files: Int) =
         """{"id":"$id","slug":"$id","title":"Event $id","status":"open","createdAt":$createdAt,"fileCount":$files,"totalBytes":${files * 1000}}"""
 
-    private fun clip(id: String, hopId: String, createdAt: Long) =
-        """{"id":"$id","hopId":"$hopId","name":"$id.mp4","mime":"video/mp4","size":1000,"hasThumbnail":true,"contributorName":"Mia","contributorVerified":false,"note":null,"createdAt":$createdAt}"""
+    private fun clip(id: String, hopId: String, createdAt: Long, kept: Boolean? = null) =
+        """{"id":"$id","hopId":"$hopId","name":"$id.mp4","mime":"video/mp4","size":1000,"hasThumbnail":true,"contributorName":"Mia","contributorVerified":false,"note":null,"createdAt":$createdAt${kept?.let { ",\"kept\":$it" } ?: ""}}"""
+
+    private val plusPlan = """{"plan":"plus","storage":{"usedBytes":1,"limitBytes":10},"revision":1,"highlights":{"clips":1,"graceDays":15}}"""
+
+    /** The ids each request to [path] asked for, in order. */
+    private fun askedIds(path: String): List<List<String>> = recorded.filter { it.first == path }.map { (_, body) ->
+        Regex(""""([^"]+)"""").findAll(body.substringAfter("[")).map { it.groupValues[1] }.toList()
+    }
+
+    /** Every request's path and body, as they arrived. */
+    private val recorded = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
 
     /** The event the link uploads to comes first, then the newest. */
     @Test
@@ -301,6 +324,259 @@ class InboxModelTest {
         model.refresh()
         waitFor { model.phase is InboxModel.Phase.Failed }
         assertNull(model.plan)
+    }
+
+    /** Inbox clips say whether they're in Highlights; servers from before Highlights leave it out. */
+    @Test
+    fun readsWhetherClipsAreKept() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 3)}]}"""
+        replies["/api/me/plan"] = """{"plan":"free","storage":{"usedBytes":1,"limitBytes":10},"revision":1,"expiring":{"clips":2,"on":"2026-12-20","at":1,"highlights":1},"highlights":{"clips":1,"graceDays":15}}"""
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c3", "h", 3, kept = true)},${clip("c2", "h", 2, kept = false)},${clip("c1", "h", 1)}],"nextCursor":null}"""
+        val model = model()
+        model.refresh()
+        waitFor { model.clips("h").loadedOnce && model.plan != null }
+        assertEquals(listOf(true, false, false), model.clips("h").items.map { it.kept })
+        assertEquals(1, model.plan!!.highlightClips)
+        assertEquals(15, model.plan!!.highlights?.graceDays)
+        assertEquals(1, model.plan!!.expiring?.highlights)
+        // Hop+ ended with some left: they still show, and can't be changed.
+        assertTrue(model.showsHighlights)
+        assertFalse(model.canChangeHighlights)
+    }
+
+    /** Highlights' card: with Hop+ even when empty, never on a free plan without any. */
+    @Test
+    fun showsHighlightsWithPlusOrWithSomeLeft() {
+        replies["/api/me/hops"] = """{"hops":[]}"""
+        replies["/api/me/plan"] = """{"plan":"free","storage":{"usedBytes":1,"limitBytes":10},"revision":1,"highlights":{"clips":0,"graceDays":15}}"""
+        val model = model()
+        model.refresh()
+        waitFor { model.plan != null }
+        assertFalse(model.showsHighlights)
+        // And without asking for a cover.
+        assertTrue(recorded.none { it.first == "/api/me/highlights" })
+
+        replies["/api/me/plan"] = """{"plan":"plus","storage":{"usedBytes":1,"limitBytes":10},"revision":2,"highlights":{"clips":0,"graceDays":15}}"""
+        replies["/api/me/highlights?limit=3"] = """{"files":[],"nextCursor":null}"""
+        model.refresh()
+        waitFor { model.plan?.isPlus == true }
+        assertTrue(model.showsHighlights)
+        assertTrue(model.canChangeHighlights)
+    }
+
+    /** Highlights page like an event, and the card's cover is their newest three. */
+    @Test
+    fun loadsHighlightsAndTheirCover() {
+        replies["/api/me/hops"] = """{"hops":[${hop("a", 2, 1)},${hop("b", 1, 2)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/highlights?limit=3"] = """{"files":[${clip("a1", "a", 5, kept = true)},${clip("b2", "b", 4, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/highlights"] = """{"files":[${clip("a1", "a", 5, kept = true)}],"nextCursor":"4:a1"}"""
+        replies["/api/me/highlights?cursor=4%3Aa1"] = """{"files":[${clip("b2", "b", 4, kept = true)}],"nextCursor":null}"""
+        val model = model()
+        model.refresh()
+        waitFor { model.highlightsCover.size == 2 }
+        assertEquals(listOf("a1", "b2"), model.highlightsCover.map { it.id })
+        // The list itself loads when Highlights open, not with every refresh before then.
+        assertFalse(model.clips(InboxModel.HIGHLIGHTS).loadedOnce)
+
+        model.loadMore(InboxModel.HIGHLIGHTS)
+        waitFor { model.clips(InboxModel.HIGHLIGHTS).loadedOnce }
+        model.loadMoreNear(InboxModel.HIGHLIGHTS, "a1")
+        waitFor { model.clips(InboxModel.HIGHLIGHTS).items.size == 2 }
+        assertEquals(listOf("a1", "b2"), model.clips(InboxModel.HIGHLIGHTS).items.map { it.id })
+        assertFalse(model.clips(InboxModel.HIGHLIGHTS).hasMore)
+    }
+
+    /** Keeping shows at once wherever the clip is listed, and says how many went in. */
+    @Test
+    fun keepingShowsAtOnce() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 2)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/highlights?limit=3"] = """{"files":[],"nextCursor":null}"""
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2)},${clip("c1", "h", 1)}],"nextCursor":null}"""
+        replies["/api/me/highlights/add"] = """{"ids":["c2"]}"""
+        val model = model()
+        model.refresh()
+        waitFor { model.clips("h").loadedOnce && model.plan != null }
+        // The answer waits, to see the star before it.
+        val answer = CountDownLatch(1)
+        holds["/api/me/highlights/add"] = answer
+        val result = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).async { model.changeHighlights(listOf(model.clips("h").items[0]), keep = true) }
+        waitFor { model.isChangingHighlights }
+        assertEquals(listOf(true, false), model.clips("h").items.map { it.kept })
+        // One change at a time.
+        assertEquals(InboxModel.HighlightsChange.Skipped, kotlinx.coroutines.runBlocking { model.changeHighlights(model.clips("h").items, keep = true) })
+        answer.countDown()
+        assertEquals(InboxModel.HighlightsChange.Changed(1), kotlinx.coroutines.runBlocking { result.await() })
+        assertFalse(model.isChangingHighlights)
+        assertEquals(listOf(true, false), model.clips("h").items.map { it.kept })
+    }
+
+    /** A failed keep goes back to how it was. */
+    @Test
+    fun aFailedKeepRollsBack() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 2)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/highlights?limit=3"] = """{"files":[${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        errors["/api/me/highlights/add"] = 500 to """{"error":"internal"}"""
+        val model = model()
+        model.refresh()
+        waitFor { model.clips("h").loadedOnce && model.plan != null }
+        val failed = runCatching { kotlinx.coroutines.runBlocking { model.changeHighlights(model.clips("h").items, keep = true) } }
+        assertTrue(failed.exceptionOrNull() is com.onmyhop.app.core.ApiError)
+        assertEquals(listOf(false, true), model.clips("h").items.map { it.kept })
+        assertFalse(model.isChangingHighlights)
+    }
+
+    /**
+     * Without Hop+ nothing is sent: the athlete hears why. If it ended since
+     * the plan was read, the server says so, and the clips go back.
+     */
+    @Test
+    fun keepingNeedsHopPlus() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 1)}]}"""
+        replies["/api/me/plan"] = """{"plan":"free","storage":{"usedBytes":1,"limitBytes":10},"revision":1,"highlights":{"clips":0,"graceDays":15}}"""
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c1", "h", 1)}],"nextCursor":null}"""
+        val model = model()
+        model.refresh()
+        waitFor { model.clips("h").loadedOnce && model.plan != null }
+        val clip = model.clips("h").items[0]
+        assertEquals(InboxModel.HighlightsChange.NeedsPlus(ended = false), kotlinx.coroutines.runBlocking { model.changeHighlights(listOf(clip), keep = true) })
+        assertTrue(recorded.none { it.first == "/api/me/highlights/add" })
+
+        // Hop+ as far as the app knows; it ended meanwhile, with Highlights left.
+        replies["/api/me/plan"] = plusPlan
+        model.refreshPlan()
+        waitFor { model.plan?.isPlus == true }
+        errors["/api/me/highlights/add"] = 403 to """{"error":"hop_plus_required","message":"Highlights come with Hop+."}"""
+        replies["/api/me/plan"] = """{"plan":"free","storage":{"usedBytes":1,"limitBytes":10},"revision":2,"highlights":{"clips":3,"graceDays":15}}"""
+        val ended = kotlinx.coroutines.runBlocking { model.changeHighlights(listOf(clip), keep = true) }
+        assertEquals(InboxModel.HighlightsChange.NeedsPlus(ended = true), ended)
+        assertFalse(model.clips("h").items[0].kept)
+        assertFalse(model.canChangeHighlights)
+    }
+
+    /** More than 100 clips go 100 to a request, and the count adds them up. */
+    @Test
+    fun keepsAHundredAtATime() {
+        val clips = (250 downTo 1).map { clip("c$it", "h", it.toLong()) }
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 250)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/highlights?limit=3"] = """{"files":[],"nextCursor":null}"""
+        replies["/api/me/files?hopId=h"] = """{"files":[${clips.joinToString(",")}],"nextCursor":null}"""
+        // Each answer: every clip asked for went in.
+        echoes += "/api/me/highlights/add"
+        val model = model()
+        model.refresh()
+        waitFor { model.clips("h").items.size == 250 && model.plan != null }
+        val ids = model.clips("h").items.map { it.id }
+        val result = kotlinx.coroutines.runBlocking { model.changeHighlights(model.clips("h").items, keep = true) }
+        val asked = askedIds("/api/me/highlights/add")
+        assertEquals(listOf(100, 100, 50), asked.map { it.size })
+        assertEquals(ids, asked.flatten())
+        assertEquals(InboxModel.HighlightsChange.Changed(250), result)
+        assertTrue(model.clips("h").items.all { it.kept })
+    }
+
+    /**
+     * Taken out of Highlights, a clip leaves their list and cover at once, and
+     * a reload that was already on its way can't bring it back.
+     */
+    @Test
+    fun aRefreshUnderWayCantUndoAChange() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 2)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1)}],"nextCursor":null}"""
+        replies["/api/me/highlights?limit=3"] = """{"files":[${clip("c2", "h", 2, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/highlights"] = """{"files":[${clip("c2", "h", 2, kept = true)}],"nextCursor":null}"""
+        val model = model()
+        model.refresh()
+        model.loadMore(InboxModel.HIGHLIGHTS)
+        waitFor { model.clips("h").loadedOnce && model.clips(InboxModel.HIGHLIGHTS).loadedOnce && model.highlightsCover.isNotEmpty() }
+
+        // A refresh reads everything as it was, and answers after the change.
+        val stale = CountDownLatch(1)
+        holds["/api/me/files?hopId=h"] = stale
+        holds["/api/me/highlights"] = stale
+        holds["/api/me/highlights?limit=3"] = stale
+        model.refresh()
+        waitFor { model.clips("h").isLoading && model.clips(InboxModel.HIGHLIGHTS).isLoading }
+        // Reads from after the change know c2 is out.
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2, kept = false)},${clip("c1", "h", 1)}],"nextCursor":null}"""
+        replies["/api/me/highlights?limit=3"] = """{"files":[],"nextCursor":null}"""
+        replies["/api/me/highlights"] = """{"files":[],"nextCursor":null}"""
+        replies["/api/me/highlights/remove"] = """{"ids":["c2"]}"""
+        val removed = kotlinx.coroutines.runBlocking { model.changeHighlights(listOf(model.clips("h").items[0]), keep = false) }
+        assertEquals(InboxModel.HighlightsChange.Changed(1), removed)
+        assertTrue(model.clips(InboxModel.HIGHLIGHTS).items.isEmpty())
+        assertTrue(model.highlightsCover.isEmpty())
+        assertEquals(listOf(false, false), model.clips("h").items.map { it.kept })
+        stale.countDown()
+        Thread.sleep(300)
+        waitFor { !model.clips("h").isLoading && !model.clips(InboxModel.HIGHLIGHTS).isLoading }
+        // The stale pages said c2 was kept: the confirmed change stands.
+        assertEquals(listOf(false, false), model.clips("h").items.map { it.kept })
+        assertTrue(model.clips(InboxModel.HIGHLIGHTS).items.none { it.id == "c2" })
+        assertTrue(model.highlightsCover.none { it.id == "c2" })
+
+        // Later reads, after the change, are the truth again: kept on the website, say.
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1)}],"nextCursor":null}"""
+        holds.clear()
+        model.refresh()
+        waitFor { model.clips("h").items.firstOrNull()?.kept == true }
+    }
+
+    /** Deleting a clip takes it out of Highlights' list and cover, and the cover fills up again. */
+    @Test
+    fun deletingTakesAClipOutOfHighlights() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 2)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/highlights?limit=3"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/highlights"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/files/c2"] = """{"ok":true}"""
+        val model = model()
+        model.refresh()
+        model.loadMore(InboxModel.HIGHLIGHTS)
+        waitFor { model.clips("h").loadedOnce && model.clips(InboxModel.HIGHLIGHTS).loadedOnce && model.highlightsCover.size == 2 && !model.isRefreshing }
+        Thread.sleep(100)
+        replies["/api/me/highlights?limit=3"] = """{"files":[${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        kotlinx.coroutines.runBlocking { model.delete(model.clips(InboxModel.HIGHLIGHTS).items[0]) }
+        assertEquals(listOf("c1"), model.clips(InboxModel.HIGHLIGHTS).items.map { it.id })
+        assertEquals(listOf("c1"), model.clips("h").items.map { it.id })
+        assertEquals(listOf("c1"), model.highlightsCover.map { it.id })
+    }
+
+    /** Blocking a sender takes their clips out of Highlights too. */
+    @Test
+    fun blockingTakesClipsOutOfHighlights() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 2)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        replies["/api/me/files?hopId=h"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/highlights?limit=3"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/highlights"] = """{"files":[${clip("c2", "h", 2, kept = true)},${clip("c1", "h", 1, kept = true)}],"nextCursor":null}"""
+        replies["/api/me/files/c2/block"] = """{"ok":true,"removed":1,"removedIds":["c2"]}"""
+        val model = model()
+        model.refresh()
+        model.loadMore(InboxModel.HIGHLIGHTS)
+        waitFor { model.clips(InboxModel.HIGHLIGHTS).loadedOnce && model.highlightsCover.size == 2 && !model.isRefreshing }
+        kotlinx.coroutines.runBlocking { model.block(model.clips(InboxModel.HIGHLIGHTS).items[0]) }
+        assertEquals(listOf("c1"), model.clips(InboxModel.HIGHLIGHTS).items.map { it.id })
+        assertEquals(listOf("c1"), model.highlightsCover.map { it.id })
+        // The reload after the block (whose replies still list c2) leaves it out.
+        Thread.sleep(300)
+        waitFor { !model.isRefreshing && !model.clips(InboxModel.HIGHLIGHTS).isLoading }
+        assertEquals(listOf("c1"), model.clips(InboxModel.HIGHLIGHTS).items.map { it.id })
+        assertEquals(listOf("c1"), model.highlightsCover.map { it.id })
+    }
+
+    /** As many as the API takes at once: the same as packages/shared says. */
+    @Test
+    fun keepsAsManyAtOnceAsTheApiTakes() {
+        val source = repositoryFile("packages/shared/src/limits.ts").readText()
+        val shared = Regex("""MAX_HIGHLIGHTS_PER_REQUEST = (\d+);""").find(source)?.groupValues?.get(1)?.toInt()
+        assertEquals(shared, InboxModel.MAX_HIGHLIGHTS_PER_REQUEST)
     }
 
     private fun waitFor(condition: () -> Boolean) {

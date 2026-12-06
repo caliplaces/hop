@@ -4,8 +4,6 @@ package com.onmyhop.app.feature.inbox
 
 import android.app.Activity
 import android.text.format.DateUtils
-import android.content.ClipData
-import android.content.Intent
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,15 +80,19 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.launch
 
 /**
- * An event's clips full screen, one at a time: swipe between them, tap to
- * show or hide the controls, swipe down (or back) to close. Videos loop, and
- * only the clip on screen plays. Links to the bytes last minutes, so each is
- * fetched when its clip comes up, and fetched again if the player gives up
- * on an expired one.
+ * An event's clips (or Highlights') full screen, one at a time: swipe
+ * between them, tap to show or hide the controls, swipe down (or back) to
+ * close. Videos loop, and only the clip on screen plays. Links to the bytes
+ * last minutes, so each is fetched when its clip comes up, and fetched
+ * again if the player gives up on an expired one.
+ *
+ * The star keeps a clip in Highlights, or takes it out. In Highlights it's
+ * there with Hop+ only, and a clip taken out leaves at once: the next one
+ * slides in, as after a delete.
  */
 @Composable
 fun ViewerScreen(
-    hopId: String,
+    listId: String,
     startAt: String,
     model: InboxModel,
     transfers: ClipTransfers,
@@ -105,7 +107,7 @@ fun ViewerScreen(
             onBack()
         }
     }
-    val clips = model.clips(hopId).items
+    val clips = model.clips(listId).items
     if (clips.isEmpty()) {
         LaunchedEffect(Unit) { leave() }
         return
@@ -119,38 +121,24 @@ fun ViewerScreen(
     ImmersiveSystemBars(showBars = chrome)
 
     // The next page loads before the last clip is reached.
-    LaunchedEffect(current?.id) { current?.let { model.loadMoreNear(hopId, it.id) } }
+    LaunchedEffect(current?.id) { current?.let { model.loadMoreNear(listId, it.id) } }
 
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val transfer by transfers.current.collectAsStateWithLifecycle()
+    val keeper = rememberHighlightsKeeper(model, snackbar)
     var deleting by remember { mutableStateOf<Clip?>(null) }
     var blocking by remember { mutableStateOf<Clip?>(null) }
     var reporting by remember { mutableStateOf<Clip?>(null) }
     var sendingReport by remember { mutableStateOf(false) }
-    val savedText = stringResource(R.string.clip_saved)
     val offline = stringResource(R.string.offline)
     val reportedText = stringResource(R.string.report_sent)
     fun explain(error: Exception) = (error as? ApiError)?.message ?: offline
+    // In an event, the star is there for everyone: without Hop+, it says why it can't keep.
+    // In Highlights, only while they can be changed.
+    val canKeep = listId != InboxModel.HIGHLIGHTS || model.canChangeHighlights
 
-    // A finished share opens the share sheet; a save or a failure says so. The message
-    // runs on its own, since dismissing the transfer restarts this effect.
-    LaunchedEffect(transfer) {
-        val done = transfer ?: return@LaunchedEffect
-        when (val phase = done.phase) {
-            is ClipTransfers.Phase.Done -> {
-                transfers.dismiss(done.clipId)
-                phase.shared?.let { uri -> shareFile(context, uri, clips.firstOrNull { it.id == done.clipId }?.mime) }
-                if (done.kind == ClipTransfers.Kind.Save) scope.launch { snackbar.showSnackbar(savedText) }
-            }
-            is ClipTransfers.Phase.Failed -> {
-                transfers.dismiss(done.clipId)
-                scope.launch { snackbar.showSnackbar(phase.message ?: offline) }
-            }
-            is ClipTransfers.Phase.Downloading -> {}
-        }
-    }
+    TransferResults(transfers, snackbar, mimeOf = { id -> clips.firstOrNull { it.id == id }?.mime })
 
     // Swipe down to close: the clip follows the finger, then lets go.
     val drag = remember { Animatable(0f) }
@@ -204,8 +192,14 @@ fun ViewerScreen(
                 ClipToolbar(
                     clip = clip,
                     transfer = transfer,
-                    onSave = { transfers.save(clip) { model.url(clip, download = true) } },
-                    onShare = { transfers.share(clip) { model.url(clip, download = true) } },
+                    onKeep = if (canKeep) {
+                        { scope.launch { keeper.change(listOf(clip), keep = !clip.kept) } }
+                    } else {
+                        null
+                    },
+                    keeping = model.isChangingHighlights,
+                    onSave = { transfers.save(listOf(clip)) { model.url(it, download = true) } },
+                    onShare = { transfers.share(listOf(clip)) { model.url(it, download = true) } },
                     onReport = { reporting = clip },
                     onBlock = { blocking = clip },
                     onDelete = { deleting = clip },
@@ -283,16 +277,6 @@ fun ViewerScreen(
             },
         )
     }
-}
-
-/** Hands a downloaded clip to the share sheet, readable by whichever app is picked. */
-private fun shareFile(context: android.content.Context, uri: android.net.Uri, mime: String?) {
-    val send = Intent(Intent.ACTION_SEND)
-        .setType(mime ?: "*/*")
-        .putExtra(Intent.EXTRA_STREAM, uri)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    send.clipData = ClipData.newRawUri(null, uri)
-    context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 }
 
 /** Who sent the clip on screen and when, over a fade, with the way back. */
