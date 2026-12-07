@@ -1,4 +1,3 @@
-import { GOOGLE_PLAY_URL } from "@hop/shared";
 import { Plus } from "lucide-react";
 import { SectionHeading } from "./SectionHeading";
 import { useReveal } from "./useReveal";
@@ -26,9 +25,7 @@ const QUESTIONS = [
   },
   {
     q: "Is there an app for athletes?",
-    a: GOOGLE_PLAY_URL
-      ? "Yes, for iPhone and Android, though Hop works in any browser too. The app adds Event mode, which counts clips live on your Lock Screen, plus your QR code in widgets and quick controls."
-      : "Yes, for iPhone, and Android’s is coming soon to Google Play. Hop works in any browser too. The app adds Event mode, which counts clips live on your Lock Screen, plus your QR code in widgets and Control Center.",
+    a: "Yes, for iPhone and Android, though Hop works in any browser too. The app adds Event mode, which counts clips live on your Lock Screen, plus your QR code in widgets and quick controls.",
   },
   {
     q: "Is Hop open source?",
