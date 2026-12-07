@@ -48,6 +48,23 @@ Moving off the custom scheme, which any app could claim:
 
 An hourly cron aborts uploads with no activity for 24 hours and deletes expired sessions. The bucket's lifecycle rule is a second safety net.
 
+## Sending from the app
+
+Athletes can send clips from the iPhone and Android apps to another athlete, by typing their @handle or scanning the QR code of their page or one of their events (`src/routes/send.ts`). An app can't solve Turnstile, so the sender is a signed-in account instead, held to limits. Sending is free: the clips count against the receiver's storage, as clips from the website do.
+
+- **Who can send.** An app session (`Authorization: Bearer hs_…`) only; the website's cookie gets `403 app_only`. The account needs a verified email (`403 email_unverified`) and a handle (`403 handle_required`), and mustn't be stopped by Hop's team (`403 sending_suspended`). Deleted accounts can't sign in at all. There are no anonymous sends: the clips are credited to the account's @handle (`files.contributor_user_id`), exactly as when someone sends signed in on the website, so the new-clips push says "@sam sent you clips."
+- **Looking someone up.** `GET /api/me/send/to/:handle?event=<slug>` takes the exact handle, normalised as handles are (`@Alex` is `alex`): no search, no prefixes, no names, so who's on Hop can't be browsed from here. It answers with what their page already shows anyone (`owner`, the same object as `GET /api/h/:handle`), the Hop clips would go to, and whether it's open (`canReceive`). Deleted accounts and accounts without a handle are `404 not_found`, the same as unknown ones. `event` is the event a QR code named, which must be theirs (`404 event_not_found`). A blocked sender hears `403 blocked`, "You can't send clips to this Hop.", as on the website, before anything about the Hop. Sending to yourself is `400 self_send` for now.
+- **The pass.** `POST /api/me/send/pass { handle, event? }` checks all that again, and that the Hop is open (`403 hop_closed`), and answers `{ pass, expiresAt, hopId }`: the same kind of pass the website gets, valid for 2 hours. The app then uses the usual upload routes (`POST /api/hops/:hopId/uploads` with `x-hop-pass`, then parts, complete and thumbnail). The pass names the account, not a browser, so it only works with that account's app session, and blocks by account apply.
+- **Each upload checks again.** The same account's app session, not suspended, a verified email, not blocked, the Hop still open and the receiver's storage, then the sender's limits, in the same statement that reserves the upload's place. A pass for one Hop is refused on another (`403 pass_required`). Uploads already under way may finish, as when a Hop closes.
+- **Limits.** Instead of Turnstile, in `packages/shared/src/limits.ts`: 200 uploads an hour, 600 uploads and 30 GB a day, 6 uploads under way at once, and to any one athlete 150 uploads and half a free plan's storage (7.5 GB) a day. Each is `429` with its own code (`send_limit_hour`, `send_limit_day`, `send_limit_recipient`, `too_many_uploads`). The pass checks them early, except uploads under way.
+  - They count a log of the sender's own sends (`sends`, read through `sends_sender_idx`), not the receiver's clips: the athlete deleting or blocking clips gives the sender nothing back, so they can't tell. Cancelling an upload before it finished takes it out of the log. The cleanup forgets entries once they're a day old.
+  - The upload and its log entry go in one D1 batch, with the limits checked inside the upload's insert, so uploads started at once can't all take the last place.
+  - Lookups and passes are also limited per account (`SEND_LIMITER`, 30 a minute) and per IP or IPv6 /64 (`SEND_IP_LIMITER`, 300 a minute, for venues on one network); uploads per account too (`UPLOAD_LIMITER`).
+- **After sending** the sender learns nothing more: the clips are the receiver's, and the sender isn't told if they're deleted.
+- **QR codes.** The apps only accept Hop's own links, `https://onmyhop.com/<handle>` or `https://onmyhop.com/<handle>/<event>` (`staging.onmyhop.com` in staging builds), read by `parseHopCode` in `packages/shared/src/links.ts`. The server never takes links: the app sends it the handle and event.
+
+To stop an account sending, or let it again, Hop's team (`ADMIN_USER_IDS`, signed in) calls `PUT /api/admin/users/:user/sending { suspended: true | false }`, where `:user` is the account's ID (`usr_…`) or handle. It sets `users.send_suspended_at`, keeping the time it was first set, and logs who did it. Anyone else gets a plain 404.
+
 ## Cloudflare setup (one time per environment)
 
 Replace `staging` with `production` for production.
