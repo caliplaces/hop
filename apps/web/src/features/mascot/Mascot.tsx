@@ -39,8 +39,11 @@ function drawStill(controller: MascotController) {
 }
 
 /**
- * Bobble. Shows a CSS poster instantly, lazy-loads the 3D mascot (three.js is
- * its own chunk), and only renders while on screen and in a visible tab.
+ * Bobble. Lazy-loads the 3D mascot (three.js is its own chunk) and fades it
+ * in once it's drawn, keeping its space empty till then rather than showing
+ * a lesser Bobble first. Renders only while on screen and in a visible tab.
+ * Where 3D can't run (no WebGL2, data saver, the chunk failed, the context
+ * was lost), the CSS poster stands in instead.
  */
 export function Mascot({
   state = "idle",
@@ -54,6 +57,8 @@ export function Mascot({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controllerRef = useRef<MascotController | null>(null);
   const [ready, setReady] = useState(false);
+  /** No 3D here, now or after all: the poster shows instead. */
+  const [fallback, setFallback] = useState(() => !canRender3D());
   const initial = useRef({ state, color });
   initial.current = { state, color };
 
@@ -90,12 +95,13 @@ export function Mascot({
     document.addEventListener("visibilitychange", onVisibility);
     const onContextLost = () => {
       stop();
-      setReady(false); // fall back to the poster
+      setReady(false);
+      setFallback(true);
     };
     canvas.addEventListener("webglcontextlost", onContextLost);
 
     // Fetch the 3D engine once the browser is idle, so it never competes with
-    // the page's own requests on a slow connection; the poster covers the gap.
+    // the page's own requests on a slow connection.
     const idle = whenIdle(() => {
       import("./engine/scene")
         .then(({ createMascot }) => {
@@ -112,7 +118,8 @@ export function Mascot({
           setReady(true);
         })
         .catch(() => {
-          // No WebGL after all (or the chunk failed): the poster stays.
+          // No WebGL after all (or the chunk failed): the poster stands in.
+          if (!disposed) setFallback(true);
         });
     });
 
@@ -159,16 +166,12 @@ export function Mascot({
 
   const body = (
     <>
-      <MascotPoster
-        color={color}
-        state={state}
-        className={cx("transition-opacity duration-500", ready && "opacity-0")}
-      />
+      {fallback && <MascotPoster color={color} state={state} />}
       <canvas
         ref={canvasRef}
         className={cx(
-          "absolute inset-0 size-full transition-opacity duration-500",
-          ready ? "opacity-100" : "opacity-0",
+          "absolute inset-0 size-full transition-[opacity,scale] duration-500 ease-out",
+          ready ? "scale-100 opacity-100" : "scale-90 opacity-0",
         )}
       />
     </>
