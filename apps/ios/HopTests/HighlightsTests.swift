@@ -124,12 +124,26 @@ struct HighlightsTests {
         server.release()
         await refreshing.value
         #expect(kept(model, in: "jam") == ["a", "c"])
+        // Highlights' own page from before hasn't a in it, but a stays.
+        #expect(model.clips[InboxModel.highlights]?.items.map(\.id) == ["a", "c"])
 
         // A page asked for after the API confirmed it is believed, though: it
         // was changed elsewhere since (on the website, say).
         server.held = []
         await model.refresh(api: api, activeHopId: nil)
         #expect(kept(model, in: "jam") == ["c"])
+        #expect(model.clips[InboxModel.highlights]?.items.map(\.id) == ["c"])
+    }
+
+    @Test func aRefusedKeepLeavesTheClipTakenOut() async throws {
+        serve(add: { (403, #"{"error":"hop_plus_required","message":"Highlights come with Hop+."}"#) })
+        let (model, api) = await loaded()
+        // The viewer holds on to c while it shows: taken out, then kept again.
+        let c = try #require(model.clips[InboxModel.highlights]?.items.first)
+        #expect(try await model.setKept(c, false, api: api))
+        await #expect(throws: APIError.self) { try await model.setKept(model.latest(c), true, api: api) }
+        #expect(!model.latest(c).isKept)
+        #expect(model.clips[InboxModel.highlights]?.items.isEmpty == true)
     }
 
     @Test func aDeletedClipLeavesHighlightsToo() async throws {
@@ -143,6 +157,24 @@ struct HighlightsTests {
         #expect(model.clips["jam"]?.items.map(\.id) == ["a", "b"])
         #expect(model.clips[InboxModel.highlights]?.items.isEmpty == true)
         #expect(model.hops.first?.fileCount == 2)
+    }
+
+    @Test func aDeletedClipDoesntComeBackWithAPageAskedForBefore() async throws {
+        serve()
+        server.reply = { [reply = server.reply] request in
+            request.httpMethod == "DELETE" ? (200, #"{"ok":true}"#) : reply(request)
+        }
+        let (model, api) = await loaded()
+        let c = try #require(model.clips[InboxModel.highlights]?.items.first)
+        server.held = ["/api/me/files", "/api/me/highlights"]
+        let refreshing = Task { await model.refresh(api: api, activeHopId: nil) }
+        try await server.waitForRequest("/api/me/files")
+        try await server.waitForRequests(count: 2) { $0.url?.path == "/api/me/highlights" }
+        try await model.delete(c, api: api)
+        server.release()
+        await refreshing.value
+        #expect(model.clips["jam"]?.items.map(\.id) == ["a", "b"])
+        #expect(model.clips[InboxModel.highlights]?.items.isEmpty == true)
     }
 
     @Test func readsWhichClipsAreKept() throws {

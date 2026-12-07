@@ -37,8 +37,9 @@ final class InboxModel {
     /// Bumped each time an event's list starts over, so a page that was
     /// requested before can't be appended to the new list.
     private var generations: [String: Int] = [:]
-    /// Clips known to be gone (a blocked sender's): kept out of any page that
-    /// arrives later, including one requested before they went.
+    /// Clips known to be gone (a blocked sender's, or deleted here): kept out
+    /// of any page that arrives later, including one requested before they
+    /// went.
     private var dropped: Set<String> = []
     /// Pages are numbered as they're asked for…
     private var loads = 0
@@ -47,10 +48,20 @@ final class InboxModel {
     private var keptChanges: [String: KeptChange] = [:]
 
     private struct KeptChange {
-        let kept: Bool
+        /// The clip as changed here: kept or not. Kept, it's what Highlights
+        /// list until pages from after the change can list it themselves.
+        let clip: Clip
         /// The last page asked for before the API confirmed it; nil while
         /// the request is out.
         let settledAfter: Int?
+
+        var kept: Bool { clip.isKept }
+
+        /// Whether a page, by its number, was asked for before the API
+        /// confirmed the change, so may not have it yet.
+        func predates(_ ticket: Int) -> Bool {
+            settledAfter.map { ticket <= $0 } ?? true
+        }
     }
 
     /// Reloads the events, then the first page of every event already shown.
@@ -116,6 +127,7 @@ final class InboxModel {
             list.loadedOnce = true
             list.failed = nil
             list.isLoading = false
+            if isHighlights { list = withKept(list, page: ticket) }
             clips[hopId] = list
         } catch {
             guard generations[hopId, default: 0] == generation else { return }
@@ -186,7 +198,8 @@ final class InboxModel {
         changingKept.insert(clip.id)
         defer { changingKept.remove(clip.id) }
         let was = clip.isKept
-        keptChanges[clip.id] = KeptChange(kept: keep, settledAfter: nil)
+        let before = keptChanges[clip.id]
+        keptChanges[clip.id] = KeptChange(clip: Self.clip(clip, kept: keep), settledAfter: nil)
         mark(clip, kept: keep)
         do {
             struct Body: Encodable { let ids: [String] }
@@ -197,11 +210,13 @@ final class InboxModel {
             )
             // Taken out, it's out either way; kept, only if the API says so.
             let kept = keep && reply.ids.contains(clip.id)
-            keptChanges[clip.id] = KeptChange(kept: kept, settledAfter: loads)
+            keptChanges[clip.id] = KeptChange(clip: Self.clip(clip, kept: kept), settledAfter: loads)
             if kept != keep { mark(clip, kept: kept) }
             return kept == keep
         } catch {
-            keptChanges[clip.id] = nil
+            // As it was, including an earlier change here that a clip still
+            // showing reads, such as taking it out just before.
+            keptChanges[clip.id] = before
             mark(clip, kept: was)
             throw error
         }
@@ -211,19 +226,30 @@ final class InboxModel {
     /// listed, such as a clip just taken out of Highlights in their viewer.
     func latest(_ clip: Clip) -> Clip {
         guard let change = keptChanges[clip.id] else { return clip }
-        var clip = clip
-        clip.kept = change.kept
-        return clip
+        return Self.clip(clip, kept: change.kept)
     }
 
     /// A clip from a page, kept or not as last changed here, unless the page
     /// was asked for after the API confirmed the change, and so has it.
     private func withChanges(_ clip: Clip, page ticket: Int) -> Clip {
-        guard let change = keptChanges[clip.id],
-              change.settledAfter.map({ ticket <= $0 }) ?? true
-        else { return clip }
+        guard let change = keptChanges[clip.id], change.predates(ticket) else { return clip }
+        return Self.clip(clip, kept: change.kept)
+    }
+
+    /// Highlights' list from a page, plus the clips kept here that the page
+    /// may not have, being asked for before the API confirmed them.
+    private func withKept(_ list: ClipList, page ticket: Int) -> ClipList {
+        var list = list
+        for change in keptChanges.values
+        where change.kept && change.predates(ticket) && !dropped.contains(change.clip.id) {
+            Self.insert(change.clip, into: &list)
+        }
+        return list
+    }
+
+    private static func clip(_ clip: Clip, kept: Bool) -> Clip {
         var clip = clip
-        clip.kept = change.kept
+        clip.kept = kept
         return clip
     }
 
@@ -240,25 +266,31 @@ final class InboxModel {
         }
         guard var list = clips[Self.highlights], list.loadedOnce else { return }
         if kept {
-            guard !list.items.contains(where: { $0.id == clip.id }) else { return }
-            var clip = clip
-            clip.kept = true
-            if let index = list.items.firstIndex(where: { Self.isOlder($0, than: clip) }) {
-                list.items.insert(clip, at: index)
-            } else if list.nextCursor == nil {
-                list.items.append(clip)
-            }
-            // Otherwise it's past the pages loaded, and comes with a later one.
+            Self.insert(clip, into: &list)
         } else {
             list.items.removeAll { $0.id == clip.id }
         }
         clips[Self.highlights] = list
     }
 
+    /// Puts a kept clip in Highlights' list where the API would list it, if
+    /// that's within the pages loaded. Past them, it comes with a later page.
+    private static func insert(_ clip: Clip, into list: inout ClipList) {
+        guard !list.items.contains(where: { $0.id == clip.id }) else { return }
+        let clip = Self.clip(clip, kept: true)
+        if let index = list.items.firstIndex(where: { isOlder($0, than: clip) }) {
+            list.items.insert(clip, at: index)
+        } else if list.nextCursor == nil {
+            list.items.append(clip)
+        }
+    }
+
     /// Deletes a clip for good, from its event and Highlights, and updates its
     /// event's totals.
     func delete(_ clip: Clip, api: APIClient) async throws {
         try await api.delete("api/me/files/\(clip.id)")
+        // Nor brought back by a page asked for before.
+        dropped.insert(clip.id)
         for key in clips.keys {
             clips[key]?.items.removeAll { $0.id == clip.id }
         }
