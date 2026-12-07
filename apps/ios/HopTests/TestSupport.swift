@@ -40,17 +40,16 @@ final class StubProtocol: URLProtocol {
         }
         let host = request.url?.host() ?? ""
         let path = request.url?.path ?? ""
+        // Set before the request can be seen: a test may release it as soon
+        // as it's recorded, from another thread.
+        loadingThread = .current
         let hold = Self.lock.withLock {
             Self.hosts[host, default: Host()].requests.append((request, body))
             guard Self.hosts[host]?.held.contains(path) == true else { return false }
             Self.hosts[host]?.pending.append(self)
             return true
         }
-        if hold {
-            loadingThread = .current
-        } else {
-            deliver()
-        }
+        if !hold { deliver() }
     }
 
     @objc fileprivate func deliver() {
