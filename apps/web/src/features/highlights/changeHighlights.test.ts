@@ -32,7 +32,7 @@ let client: QueryClient;
 let failed: { reason: unknown; changed: string[] }[];
 let changed: string[][];
 /** What the server answers each request with, in turn. */
-let answers: (() => Response)[];
+let answers: (() => Response | Promise<Response>)[];
 
 beforeEach(() => {
   client = new QueryClient();
@@ -44,7 +44,7 @@ beforeEach(() => {
     vi.fn(async (_url: string, init: RequestInit) => {
       const answer = answers.shift();
       if (!answer) throw new TypeError("Failed to fetch");
-      const response = answer();
+      const response = await answer();
       // A 200 answers with the clips the request asked to change.
       if (response.status !== 200) return response;
       return json({ ids: (JSON.parse(String(init.body)) as { ids: string[] }).ids });
@@ -56,6 +56,27 @@ afterEach(() => {
   client.clear();
   vi.unstubAllGlobals();
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** A request that waits: `started` once it's sent, failing when `drop` is called. */
+function waiting() {
+  const started = deferred<void>();
+  const answer = deferred<Response>();
+  answers.push(() => {
+    started.resolve();
+    return answer.promise;
+  });
+  return { started: started.promise, drop: () => answer.reject(new TypeError("Failed to fetch")) };
+}
 
 async function change(ids: string[], keep: boolean) {
   const observer = new MutationObserver(
@@ -107,6 +128,38 @@ describe("keeping clips in Highlights from the website", () => {
     await change(ids, false);
     expect(shown(["highlights"])?.map((f) => f.id)).toEqual(ids.slice(100));
     expect(failed[0]?.changed).toEqual(ids.slice(0, 100));
+  });
+
+  it("leaves a clip deleted meanwhile gone, as a read meanwhile showed", async () => {
+    client.setQueryData(["highlights"], pages([clip("a", true), clip("b", true), clip("c", true)]));
+    client.setQueryData(["files", "hop_1"], pages([clip("a", true), clip("b", true)]));
+    const request = waiting();
+    const changing = change(["a"], false);
+    await request.started;
+    // B is deleted in the viewer meanwhile, and the lists are read again:
+    // the server still has A in Highlights.
+    client.setQueryData(["highlights"], pages([clip("a", true), clip("c", true)]));
+    client.setQueryData(["files", "hop_1"], pages([clip("a", true)]));
+    request.drop();
+    await changing;
+    expect(kept(["highlights"])).toEqual(["a:true", "c:true"]);
+    expect(kept(["files", "hop_1"])).toEqual(["a:true"]);
+  });
+
+  it("puts back the pages it marked, and keeps a page loaded meanwhile", async () => {
+    client.setQueryData(["highlights"], pages([clip("a", true), clip("b", true)]));
+    const request = waiting();
+    const changing = change(["a"], false);
+    await request.started;
+    client.setQueryData<Pages>(["highlights"], (data) => ({
+      pages: [...(data?.pages ?? []), { files: [clip("c", true)], nextCursor: null } as InboxPage],
+      pageParams: [...(data?.pageParams ?? []), "next"],
+    }));
+    request.drop();
+    await changing;
+    expect(
+      client.getQueryData<Pages>(["highlights"])?.pages.map((p) => p.files.map((f) => f.id)),
+    ).toEqual([["a", "b"], ["c"]]);
   });
 
   it("says why, when the server refuses it: Hop+ is needed", async () => {

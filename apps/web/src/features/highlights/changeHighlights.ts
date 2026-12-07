@@ -65,8 +65,29 @@ async function send(ids: string[], keep: boolean): Promise<string[]> {
 }
 
 type Change = { ids: string[]; keep: boolean };
-/** The lists and covers as they were before a change marked them ahead of its answer. */
-type Shown = Array<[QueryKey, unknown]>;
+/** Each list and cover as it was before a change marked it, and as the change left it. */
+type Shown = { queryKey: QueryKey; before: unknown; marked: unknown }[];
+
+const isPages = (data: unknown): data is Pages =>
+  typeof data === "object" && data !== null && "pages" in data;
+
+/**
+ * What's on show once a change fails: what it was before, where nothing
+ * else changed it since. A page a read replaced meanwhile shows what the
+ * server has (a clip deleted meanwhile stays gone), and a page loaded
+ * meanwhile stays.
+ */
+function putBack(now: unknown, { before, marked }: Shown[number]): unknown {
+  if (now === marked) return before;
+  if (!isPages(now) || !isPages(marked) || !isPages(before)) return now;
+  let changed = false;
+  const pages = now.pages.map((page, i) => {
+    if (page !== marked.pages[i] || !before.pages[i]) return page;
+    changed = true;
+    return before.pages[i];
+  });
+  return changed ? { ...now, pages } : now;
+}
 
 /**
  * Keeping clips in Highlights (or taking them out), as a mutation: the clips
@@ -86,9 +107,13 @@ export function changeHighlights(
     onMutate: async ({ ids, keep }) => {
       // A read already on its way would land on top with the old stars.
       await Promise.all(SHOWING.map((queryKey) => queryClient.cancelQueries({ queryKey })));
-      const shown = SHOWING.flatMap((queryKey) => queryClient.getQueriesData({ queryKey }));
+      const before = SHOWING.flatMap((queryKey) => queryClient.getQueriesData({ queryKey }));
       markKept(queryClient, new Set(ids), keep);
-      return shown;
+      return before.map(([queryKey, data]) => ({
+        queryKey,
+        before: data,
+        marked: queryClient.getQueryData(queryKey),
+      }));
     },
     onSuccess: (ids, { keep }) => {
       // Again, over any read that came back meanwhile from before the change.
@@ -99,7 +124,9 @@ export function changeHighlights(
       // What's on show was marked ahead of the answer: put it back here,
       // where a dropped connection would leave a fresh read failing too, and
       // keep what the server changed before it stopped.
-      for (const [queryKey, data] of shown ?? []) queryClient.setQueryData(queryKey, data);
+      for (const one of shown ?? []) {
+        queryClient.setQueryData(one.queryKey, (now: unknown) => putBack(now, one));
+      }
       const changed = error instanceof StoppedChange ? error.changed : [];
       markKept(queryClient, new Set(changed), keep);
       queryClient.invalidateQueries({ queryKey: ["files"] });
