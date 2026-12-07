@@ -10,7 +10,13 @@ So far it has:
 - the welcome screen, Sign in with Caliplaces (in an Auth Tab), claiming a Hop
   link and picking a colour, and "This is you";
 - the inbox: event covers, each event's clips, and a viewer that plays them,
-  with save to the gallery, share, delete, report and block;
+  with save to the gallery, share, delete, report and block, one clip at a
+  time or several chosen together;
+- Highlights, with Hop+: a star keeps a clip in them, from any event, and
+  they have a card of their own atop the inbox. When Hop+ ends they're only
+  to watch, save and delete, and a nudge says when they'll go (see
+  "Highlights" in `apps/api/README.md`). The app says Highlights come with
+  Hop+, and doesn't sell it yet;
 - My Hop: the Hop pass with its holographic foil and QR code, the code full
   screen, and the pass as a story image;
 - Event mode: the QR code on stage, the clips counted as they land, and an

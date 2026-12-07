@@ -21,6 +21,8 @@ data class Clip(
     val note: String? = null,
     /** Milliseconds since 1970, as the API sends times. */
     val createdAt: Long,
+    /** In the athlete's Highlights. Servers from before Highlights leave it out: not kept. */
+    val kept: Boolean = false,
 ) {
     val isVideo: Boolean get() = mime.startsWith("video/")
 
@@ -54,6 +56,11 @@ data class PlanStatus(
     val subscription: Subscription? = null,
     /** What each plan includes, so the comparison always matches the server. */
     val plans: Plans? = null,
+    /**
+     * The athlete's Highlights: how many clips, and how many days they're kept
+     * once Hop+ ends. Servers from before Highlights leave it out.
+     */
+    val highlights: Highlights? = null,
 ) {
     @Serializable
     data class Subscription(
@@ -74,10 +81,18 @@ data class PlanStatus(
     @Serializable
     data class Storage(val usedBytes: Long, val limitBytes: Long)
 
+    /** [highlights] says how many of the clips leaving are Highlights (older servers leave it out). */
     @Serializable
-    data class Expiring(val clips: Int, val on: String, val at: Long)
+    data class Expiring(val clips: Int, val on: String, val at: Long, val highlights: Int = 0)
+
+    @Serializable
+    data class Highlights(val clips: Int, val graceDays: Int)
 
     val isFree: Boolean get() = plan == "free"
+    val isPlus: Boolean get() = plan == "plus"
+
+    /** How many clips are in Highlights; none from servers from before them. */
+    val highlightClips: Int get() = highlights?.clips ?: 0
 
     val usedFraction: Double
         get() = if (storage.limitBytes <= 0) 0.0 else storage.usedBytes.toDouble() / storage.limitBytes
