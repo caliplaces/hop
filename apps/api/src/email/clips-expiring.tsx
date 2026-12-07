@@ -10,6 +10,11 @@ export type ClipsExpiringInput = {
   /** …and how many of them are Highlights, kept with Hop+ (none if left out). */
   highlights?: number;
   /**
+   * The days what Hop+ kept stays after it ends, for this athlete
+   * (plusLapseDays in src/lib/plans.ts): PLUS_LAPSE_DAYS if left out.
+   */
+  lapseDays?: number;
+  /**
    * The day they go, as midnight UTC (ms since 1970). A calendar day, the
    * same wherever the athlete is: the clips stay until it has ended
    * everywhere (see goesAt in src/expiry.ts).
@@ -52,7 +57,12 @@ function headline(input: Omit<ClipsExpiringInput, "appUrl">) {
 }
 
 /** Why they go, and what keeps them. */
-function explain({ clips, highlights = 0, day }: Omit<ClipsExpiringInput, "appUrl" | "when">) {
+function explain({
+  clips,
+  highlights = 0,
+  lapseDays = PLUS_LAPSE_DAYS,
+  day,
+}: Omit<ClipsExpiringInput, "appUrl" | "when">) {
   const count = clipCount(clips);
   const them = clips === 1 ? "it" : "them";
   const go = clips === 1 ? "goes" : "go";
@@ -62,7 +72,7 @@ function explain({ clips, highlights = 0, day }: Omit<ClipsExpiringInput, "appUr
       keep: `To keep ${them}, save ${them} to your phone or computer from your inbox, or get Hop+ in the Hop app, which keeps every clip for good.`,
     };
   }
-  const grace = `Highlights stay for ${PLUS_LAPSE_DAYS} days after Hop+ ends.`;
+  const grace = `Highlights stay for ${lapseDays} days after Hop+ ends.`;
   if (highlights >= clips) {
     return {
       why: `Your Hop+ has ended, and ${grace} At the end of ${expiryDay(day)}, ${count} ${go} for good.`,
@@ -72,7 +82,7 @@ function explain({ clips, highlights = 0, day }: Omit<ClipsExpiringInput, "appUr
   const ofThem = highlights === 1 ? "1 of them" : `${highlights.toLocaleString("en-GB")} of them`;
   // The same days for both kinds of clip: one rule once Hop+ ends.
   return {
-    why: `Your Hop+ has ended. Hop keeps clips for ${PLUS_LAPSE_DAYS} days after it ends, then Highlights go, and so do clips older than the free plan’s 30 days. At the end of ${expiryDay(day)}, ${count} go for good, ${ofThem} from your Highlights.`,
+    why: `Your Hop+ has ended. Hop keeps clips for ${lapseDays} days after it ends, then Highlights go, and so do clips older than the free plan’s 30 days. At the end of ${expiryDay(day)}, ${count} go for good, ${ofThem} from your Highlights.`,
     keep: `To keep them, get Hop+ again, which keeps every clip for good, or save them to your phone or computer.`,
   };
 }

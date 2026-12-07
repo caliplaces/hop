@@ -82,12 +82,14 @@ const EMAIL_PREVIEWS: Record<string, (appUrl: string, query: Query) => Promise<R
       samples.slice(0, count).map((report) => ({ report, handle: "matej" })),
     );
   },
-  // ?when=reminder for the day before; ?count= for how many, ?highlights= of them Highlights.
+  // ?when=reminder for the day before; ?count= for how many, ?highlights= of them Highlights,
+  // ?lapse=30 for the days after Hop+ that ended before the change to them.
   "clips-expiring": (appUrl, query) =>
     clipsExpiringEmail({
       appUrl,
       clips: Math.max(Number(query("count")) || 12, 1),
       highlights: Math.max(Number(query("highlights")) || 0, 0),
+      lapseDays: Number(query("lapse")) || undefined,
       day: statedDay(Date.now() - (query("when") === "reminder" ? 6 : 0) * 24 * 60 * 60 * 1000),
       when: query("when") === "reminder" ? "reminder" : "notice",
     }),
