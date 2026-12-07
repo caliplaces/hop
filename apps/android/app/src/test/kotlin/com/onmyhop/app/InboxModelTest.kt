@@ -402,7 +402,9 @@ class InboxModelTest {
         val answer = CountDownLatch(1)
         holds["/api/me/highlights/add"] = answer
         val result = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).async { model.changeHighlights(listOf(model.clips("h").items[0]), keep = true) }
-        waitFor { model.isChangingHighlights }
+        // Asked: the star shows while it's on its way.
+        waitFor { recorded.any { it.first == "/api/me/highlights/add" } }
+        assertTrue(model.isChangingHighlights)
         assertEquals(listOf(true, false), model.clips("h").items.map { it.kept })
         // One change at a time.
         assertEquals(InboxModel.HighlightsChange.Skipped, kotlinx.coroutines.runBlocking { model.changeHighlights(model.clips("h").items, keep = true) })
@@ -427,6 +429,49 @@ class InboxModelTest {
         assertTrue(failed.exceptionOrNull() is com.onmyhop.app.core.ApiError)
         assertEquals(listOf(false, true), model.clips("h").items.map { it.kept })
         assertFalse(model.isChangingHighlights)
+    }
+
+    /**
+     * A clip taken out leaves Highlights at once. If that fails, it comes
+     * back to their list and cover where it was, though the reload after
+     * fails too, as it would offline.
+     */
+    @Test
+    fun aFailedRemovalPutsClipsBack() {
+        replies["/api/me/hops"] = """{"hops":[${hop("h", 1, 3)}]}"""
+        replies["/api/me/plan"] = plusPlan
+        val kept = listOf(clip("c3", "h", 3, kept = true), clip("c2", "h", 2, kept = true), clip("c1", "h", 1, kept = true))
+        replies["/api/me/files?hopId=h"] = """{"files":[${kept.joinToString(",")}],"nextCursor":null}"""
+        replies["/api/me/highlights?limit=3"] = """{"files":[${kept.joinToString(",")}],"nextCursor":null}"""
+        replies["/api/me/highlights"] = """{"files":[${kept.joinToString(",")}],"nextCursor":null}"""
+        val model = model()
+        model.refresh()
+        model.loadMore(InboxModel.HIGHLIGHTS)
+        waitFor { model.clips("h").loadedOnce && model.clips(InboxModel.HIGHLIGHTS).loadedOnce && model.highlightsCover.size == 3 && !model.isRefreshing }
+        Thread.sleep(100)
+
+        val offline = 500 to """{"error":"internal"}"""
+        errors["/api/me/highlights/remove"] = offline
+        errors["/api/me/highlights"] = offline
+        errors["/api/me/highlights?limit=3"] = offline
+        val answer = CountDownLatch(1)
+        holds["/api/me/highlights/remove"] = answer
+        val chosen = model.clips(InboxModel.HIGHLIGHTS).items.filter { it.id != "c2" }
+        val result = CoroutineScope(Dispatchers.Default).async { runCatching { model.changeHighlights(chosen, keep = false) } }
+        // Asked: they're out while it's on its way.
+        waitFor { recorded.any { it.first == "/api/me/highlights/remove" } }
+        assertEquals(listOf("c2"), model.clips(InboxModel.HIGHLIGHTS).items.map { it.id })
+        assertEquals(listOf("c2"), model.highlightsCover.map { it.id })
+
+        answer.countDown()
+        val failed = kotlinx.coroutines.runBlocking { result.await() }
+        assertTrue(failed.exceptionOrNull() is com.onmyhop.app.core.ApiError)
+        Thread.sleep(300)
+        waitFor { !model.clips(InboxModel.HIGHLIGHTS).isLoading }
+        assertEquals(listOf("c3", "c2", "c1"), model.clips(InboxModel.HIGHLIGHTS).items.map { it.id })
+        assertTrue(model.clips(InboxModel.HIGHLIGHTS).items.all { it.kept })
+        assertEquals(listOf("c3", "c2", "c1"), model.highlightsCover.map { it.id })
+        assertEquals(listOf(true, true, true), model.clips("h").items.map { it.kept })
     }
 
     /**

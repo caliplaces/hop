@@ -312,6 +312,10 @@ class InboxModel(private val session: Session) : ViewModel() {
         return owned {
             val ids = chosen.map { it.id }.distinct()
             val shown = chosen.associate { it.id to it.kept }
+            // Taken out, they leave Highlights' list and cover at once: as they
+            // were there, to put back if that fails.
+            val listed = clips(HIGHLIGHTS).items.filter { it.id in shown }
+            val covered = highlightsCover.filter { it.id in shown }
             ids.forEach { keepings[it] = Keeping(kept = keep, before = shown[it] == true, confirmedAt = null) }
             showKept(ids.associateWith { keep })
             var answered = 0
@@ -335,8 +339,10 @@ class InboxModel(private val session: Session) : ViewModel() {
                 HighlightsChange.Changed(changed)
             } catch (error: Exception) {
                 // Back to what was shown, for the clips the server didn't answer for.
-                val unanswered = ids.drop(answered)
-                showKept(unanswered.associateWith { keepings.remove(it)?.before == true })
+                val back = ids.drop(answered).associateWith { keepings.remove(it)?.before == true }
+                showKept(back)
+                // Without waiting for the reload below, which can fail too (offline, say).
+                putBack(back.filterValues { it }.keys, listed, covered)
                 if (error !is ApiError || error.code != "hop_plus_required") throw error
                 // Hop+ ended since the plan was read.
                 loadPlan()
@@ -363,6 +369,25 @@ class InboxModel(private val session: Session) : ViewModel() {
             clips[listId] = list.copy(items = if (listId == HIGHLIGHTS) items.filter { it.kept } else items)
         }
         if (highlightsCover.any { kept[it.id] == false }) highlightsCover = highlightsCover.filter { kept[it.id] != false }
+    }
+
+    /**
+     * Puts clips still kept back in Highlights' list and cover, as they were
+     * there ([listed], [covered]), when taking them out failed. [showKept]
+     * only changes clips still listed, so it can't. Deleted ones stay out.
+     */
+    private fun putBack(ids: Set<String>, listed: List<Clip>, covered: List<Clip>) {
+        val back = ids - dropped
+        if (back.isEmpty()) return
+        clips[HIGHLIGHTS]?.let { list -> clips[HIGHLIGHTS] = list.copy(items = list.items.plusMissing(listed.filter { it.id in back })) }
+        highlightsCover = highlightsCover.plusMissing(covered.filter { it.id in back }).take(COVER_CLIPS)
+    }
+
+    /** These clips, and those of [more] not among them, in the API's order. */
+    private fun List<Clip>.plusMissing(more: List<Clip>): List<Clip> {
+        val here = mapTo(HashSet()) { it.id }
+        val missing = more.filter { it.id !in here }
+        return if (missing.isEmpty()) this else (this + missing).sortedWith(NEWEST_FIRST)
     }
 
     @Serializable
@@ -464,5 +489,8 @@ class InboxModel(private val session: Session) : ViewModel() {
 
         /** Highlights' card shows its newest few clips, as an event's does. */
         private const val COVER_CLIPS = 3
+
+        /** As the API lists clips, Highlights' too: by when they arrived, then by id. */
+        private val NEWEST_FIRST = compareByDescending<Clip> { it.createdAt }.thenByDescending { it.id }
     }
 }
