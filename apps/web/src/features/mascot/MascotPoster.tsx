@@ -3,8 +3,8 @@ import { cx } from "../../components/ui/cx";
 import type { MascotState } from "./engine/motion";
 
 /**
- * A CSS-only Bobble shown instantly while the 3D mascot loads, and kept where
- * 3D isn't available (no WebGL2, data saver). Scales with its container.
+ * A CSS-only Bobble for where the 3D mascot can't run (no WebGL2, data saver,
+ * or it failed to load). Scales with its container.
  */
 export function MascotPoster({
   color,
