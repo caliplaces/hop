@@ -45,21 +45,35 @@ export async function senderKey(c: Context<AppEnv>): Promise<string> {
 
 /**
  * SQL: whether this athlete blocked this sender: this browser key, or this
- * account. Never the athlete themselves, signed in to their own Hop.
+ * account. Never the athlete themselves, signed in to their own Hop. The
+ * apps send as an account alone, with no browser key (routes/send.ts).
  */
-export function blockedSql(ownerId: string, sender: string, contributorUserId: string | null): SQL {
+export function blockedSql(
+  ownerId: string,
+  sender: string | null,
+  contributorUserId: string | null,
+): SQL {
   if (contributorUserId === ownerId) return sql`0`;
-  const byKey = sql`exists (select 1 from ${blockKeys} where ${and(eq(blockKeys.ownerId, ownerId), eq(blockKeys.senderKey, sender))})`;
-  if (!contributorUserId) return byKey;
-  const byAccount = sql`exists (select 1 from ${blocks} where ${and(eq(blocks.ownerId, ownerId), eq(blocks.contributorUserId, contributorUserId))})`;
-  return sql`(${byKey} or ${byAccount})`;
+  const ways = [
+    ...(sender
+      ? [
+          sql`exists (select 1 from ${blockKeys} where ${and(eq(blockKeys.ownerId, ownerId), eq(blockKeys.senderKey, sender))})`,
+        ]
+      : []),
+    ...(contributorUserId
+      ? [
+          sql`exists (select 1 from ${blocks} where ${and(eq(blocks.ownerId, ownerId), eq(blocks.contributorUserId, contributorUserId))})`,
+        ]
+      : []),
+  ];
+  return ways.length > 0 ? sql`(${sql.join(ways, sql` or `)})` : sql`0`;
 }
 
 /** Whether this athlete blocked this sender. */
 export async function isBlocked(
   db: Db,
   ownerId: string,
-  sender: string,
+  sender: string | null,
   contributorUserId: string | null,
 ): Promise<boolean> {
   const row = await db.get<{ blocked: number }>(

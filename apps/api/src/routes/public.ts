@@ -9,19 +9,27 @@ import { fail } from "../lib/http";
 import { hasPlus } from "../lib/plans";
 import { findUserByHandle } from "./auth";
 
+/**
+ * An athlete as their page shows them to anyone. Sending from the app shows
+ * them the same way, and no more (routes/send.ts).
+ */
+export function toPublicOwner(owner: UserRow, hopPlus: boolean): PublicHop["owner"] {
+  return {
+    handle: owner.handle ?? "",
+    name: owner.displayName ?? owner.name,
+    color: colorFor(owner.color, owner.id).id,
+    avatarUrl: avatarUrl(owner.avatarKey),
+    hopPlus,
+  };
+}
+
 function toPublicHop(hop: HopRow, owner: UserRow, hopPlus: boolean): PublicHop {
   return {
     id: hop.id,
     slug: hop.slug,
     title: hop.title,
     status: hop.status,
-    owner: {
-      handle: owner.handle ?? "",
-      name: owner.displayName ?? owner.name,
-      color: colorFor(owner.color, owner.id).id,
-      avatarUrl: avatarUrl(owner.avatarKey),
-      hopPlus,
-    },
+    owner: toPublicOwner(owner, hopPlus),
   };
 }
 

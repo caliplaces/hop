@@ -11,7 +11,7 @@ import { fail, isSecureUrl } from "./http";
 const SESSION_COOKIE = "hop_session";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-type SessionKind = "web" | "app";
+export type SessionKind = "web" | "app";
 
 /**
  * How long each kind of session lasts, and when using it pushes the expiry
@@ -76,6 +76,7 @@ export async function destroySession(c: Context<AppEnv>) {
 export const loadSession = createMiddleware<AppEnv>(async (c, next) => {
   c.set("user", null);
   c.set("sessionId", null);
+  c.set("sessionKind", null);
 
   const bearer = c.req.header("authorization")?.match(BEARER)?.[1];
   const kind: SessionKind = bearer ? "app" : "web";
@@ -98,6 +99,7 @@ export const loadSession = createMiddleware<AppEnv>(async (c, next) => {
     if (row && row.expiresAt > now && endOfLife > now) {
       c.set("user", row.user);
       c.set("sessionId", id);
+      c.set("sessionKind", kind);
       if (row.expiresAt - now < policy.renewWithin) {
         const expiresAt = Math.min(now + policy.ttl, endOfLife);
         if (expiresAt > row.expiresAt) {
