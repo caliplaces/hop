@@ -159,22 +159,29 @@ struct ExpiryNudge: View {
     }
 
     /// "12 clips leave on 23 November", or "tomorrow" or "today" when
-    /// that's the day here: the day the email named, in this calendar.
+    /// that's the day here: the day the email named, in this calendar. When
+    /// they're all Highlights, it says so: "3 Highlights leave …".
     nonisolated static func title(_ expiring: PlanStatus.Expiring, now: Date = .now, calendar: Calendar = .current) -> String {
-        let day: String
-        if let date = expiring.day(in: calendar) {
-            // Past here already (far east of UTC), they're still there until it
-            // has ended everywhere: today, then.
-            day = date <= now
-                ? String(localized: "today")
-                : calendar.isDate(date, inSameDayAs: calendar.date(byAdding: .day, value: 1, to: now) ?? now)
-                    ? String(localized: "tomorrow")
-                    : String(localized: "on \(date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).day().month(.wide)))")
-        } else {
-            day = String(localized: "soon")
+        let day = day(expiring, now: now, calendar: calendar)
+        if expiring.highlights == expiring.clips {
+            return expiring.clips == 1
+                ? String(localized: "1 Highlight leaves \(day)")
+                : String(localized: "\(expiring.clips) Highlights leave \(day)")
         }
         return expiring.clips == 1
             ? String(localized: "1 clip leaves \(day)")
             : String(localized: "\(expiring.clips) clips leave \(day)")
+    }
+
+    /// "on 23 November", "tomorrow" or "today": when the clips leave.
+    nonisolated static func day(_ expiring: PlanStatus.Expiring, now: Date = .now, calendar: Calendar = .current) -> String {
+        guard let date = expiring.day(in: calendar) else { return String(localized: "soon") }
+        // Past here already (far east of UTC), they're still there until it
+        // has ended everywhere: today, then.
+        if date <= now { return String(localized: "today") }
+        if calendar.isDate(date, inSameDayAs: calendar.date(byAdding: .day, value: 1, to: now) ?? now) {
+            return String(localized: "tomorrow")
+        }
+        return String(localized: "on \(date.formatted(Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).day().month(.wide)))")
     }
 }

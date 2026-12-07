@@ -6,15 +6,14 @@ struct InboxView: View {
     @Environment(Session.self) private var session
     @Environment(EventMode.self) private var eventMode
     @Environment(HopPlus.self) private var hopPlus
-    @State private var model = InboxModel()
+    /// Shared with Highlights' tab, so a clip kept in one shows in the other.
+    let model: InboxModel
     @State private var showingHopPlus = false
     @State private var path: [Hop] = []
     @State private var push = PushNotifications.shared
     /// A tapped notification being opened. Kept apart from `push.opened`, so
     /// taking that one doesn't cancel the opening.
     @State private var opening: PushNotifications.Opened?
-    /// Event cards zoom open into their clips, and back.
-    @Namespace private var zoom
 
     private var color: PaletteColor { session.me?.paletteColor ?? Palette.brand }
     private var totalClips: Int { model.hops.reduce(0) { $0 + $1.fileCount } }
@@ -26,7 +25,6 @@ struct InboxView: View {
                 .toolbar { AccountButton() }
                 .navigationDestination(for: Hop.self) { hop in
                     HopView(hopId: hop.id, model: model)
-                        .navigationTransition(.zoom(sourceID: hop.id, in: zoom))
                 }
                 .background(Theme.canvas)
                 .sheet(isPresented: $showingHopPlus) { HopPlusView() }
@@ -99,9 +97,6 @@ struct InboxView: View {
                                 isLive: hop.id == session.me?.activeHopId,
                                 color: color
                             )
-                            .matchedTransitionSource(id: hop.id, in: zoom) { source in
-                                source.clipShape(.rect(cornerRadius: 28))
-                            }
                         }
                         .buttonStyle(.plain)
                     }

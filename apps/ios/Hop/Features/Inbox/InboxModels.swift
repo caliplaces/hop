@@ -41,8 +41,12 @@ nonisolated struct Clip: Decodable, Identifiable, Hashable, Sendable {
     let contributorVerified: Bool
     let note: String?
     let createdAt: Double
+    /// In the athlete's Highlights. Older servers don't say; the app marks
+    /// it as they keep and take out clips (InboxModel.setKept).
+    var kept: Bool?
 
     var isVideo: Bool { mime.hasPrefix("video/") }
+    var isKept: Bool { kept == true }
 
     var sentAt: Date { Date(timeIntervalSince1970: createdAt / 1000) }
 
