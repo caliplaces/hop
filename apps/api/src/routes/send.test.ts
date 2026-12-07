@@ -743,6 +743,18 @@ describe("the sender's limits", () => {
     expect((await upload(hopId, p)).status).toBe(201);
   });
 
+  it("don't count an upload that never started on our side", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    env.BUCKET = {
+      createMultipartUpload: async () => {
+        throw new Error("R2 is having a moment");
+      },
+    } as unknown as R2Bucket;
+    expect((await send("alex")).status).toBe(500);
+    expect(await db.select().from(files)).toEqual([]);
+    expect(await logged()).toEqual([]);
+  });
+
   it("count only sends from the app", async () => {
     await sent(SEND_PER_RECIPIENT_FILES_PER_DAY, { to: "usr_a" });
     // Sam signed in on the website still gets the website's pass and limits.

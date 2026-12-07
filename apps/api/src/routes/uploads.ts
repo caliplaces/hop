@@ -260,7 +260,9 @@ export const uploadRoutes = new Hono<AppEnv>()
         .set({ multipartUploadId: multipart.uploadId })
         .where(eq(files.id, fileId));
     } catch (error) {
+      // Nothing started: not a place on the Hop, nor one of the sender's.
       await db.delete(files).where(eq(files.id, fileId));
+      await db.delete(sends).where(eq(sends.fileId, fileId));
       throw error;
     }
 
