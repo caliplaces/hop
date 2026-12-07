@@ -1,8 +1,8 @@
 import {
   appleTransactionSchema,
-  HIGHLIGHTS_GRACE_DAYS,
   HOP_PLUS_PRODUCT_IDS,
   PLANS,
+  PLUS_LAPSE_DAYS,
   type PlanStatus,
 } from "@hop/shared";
 import { and, count, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
@@ -271,7 +271,7 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
     plans: PLANS,
     revision,
     expiring: subscription ? null : await expiring(db, user.id),
-    highlights: { clips: highlights?.clips ?? 0, graceDays: HIGHLIGHTS_GRACE_DAYS },
+    highlights: { clips: highlights?.clips ?? 0, graceDays: PLUS_LAPSE_DAYS },
   };
 }
 

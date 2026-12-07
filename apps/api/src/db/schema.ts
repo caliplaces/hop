@@ -62,9 +62,10 @@ export const users = sqliteTable(
     profileReviewedAt: integer("profile_reviewed_at"),
     /**
      * When the API last saw them with Hop+ (refreshed hourly by the expiry
-     * run, and whenever they keep a clip): the clock Highlights' grace runs
-     * on, which a refund or a subscription moving to another account can't
-     * take back. See lib/plans.ts, plusGoneSinceSql.
+     * run, and whenever they keep a clip): the clock the lapse after Hop+
+     * runs on, for Highlights and older clips alike, which a refund or a
+     * subscription moving to another account can't take back. See
+     * lib/plans.ts, plusGoneSinceSql.
      */
     plusSeenAt: integer("plus_seen_at"),
     /**

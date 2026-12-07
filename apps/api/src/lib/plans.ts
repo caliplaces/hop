@@ -51,7 +51,7 @@ export async function notePlusSeen(db: Db, now: number) {
  * another account with the Apple ID, or unpaid on Stripe (whose end then
  * goes back to the start of the period), so none of those can make Hop+ look
  * longer gone than it is. It may be up to PLUS_SEEN_EVERY_MS (and a run)
- * behind; Highlights' notice timing allows for far more (see src/expiry.ts).
+ * behind; the lapse notice timing allows for far more (see src/expiry.ts).
  */
 export function plusGoneSinceSql(userId: string | SQLWrapper, t: number) {
   return sql`(not ${hasPlusSql(userId, t)} and coalesce((

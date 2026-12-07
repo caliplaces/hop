@@ -16,8 +16,8 @@ import { olderThan, PAGE_SIZE, toInboxPage } from "./me";
  * Highlights: the clips an athlete chose to keep, across all their events.
  * Only their own finished clips, and only with Hop+. When Hop+ ends they can
  * still look at them, save and delete them, but not add or remove any, and
- * they go HIGHLIGHTS_GRACE_DAYS later, never without a notice that reached
- * the athlete (see src/expiry.ts).
+ * they go PLUS_LAPSE_DAYS later, as does everything Hop+ kept, never without
+ * a notice that reached the athlete (see src/expiry.ts).
  */
 
 const plusRequired = (c: Context) =>
