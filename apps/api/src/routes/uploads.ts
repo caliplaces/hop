@@ -9,6 +9,7 @@ import {
   MAX_UPLOADS_PER_PASS,
   PART_BYTES,
   PENDING_RESERVATION_MS,
+  PENDING_UPLOAD_MAX_MS,
   partCount,
   partLength,
   randomContributorName,
@@ -40,21 +41,39 @@ import { verifyTurnstile } from "../lib/turnstile";
 import { validate } from "../lib/validate";
 import { pushArrivals } from "../live";
 
-/** Thumbnails can still be attached shortly after the upload completes. */
+/**
+ * A finished upload's token still works this long, to attach its thumbnail
+ * or retry its completion, and then answers as if the clip were gone.
+ */
 const THUMBNAIL_GRACE_MS = 60 * 60 * 1000;
+
+const UPLOAD_EXPIRED = "This upload expired. Please upload the file again.";
+
+/** Past its time to finish: it can't be kept going (PENDING_UPLOAD_MAX_MS). */
+function expired(file: FileRow): boolean {
+  return file.createdAt < Date.now() - PENDING_UPLOAD_MAX_MS;
+}
 
 async function rateLimited(env: Env, key: string): Promise<boolean> {
   const { success } = await env.UPLOAD_LIMITER.limit({ key });
   return !success;
 }
 
-/** Resolves the file an upload token (Authorization: Bearer) grants access to. */
+/**
+ * Resolves the file an upload token (Authorization: Bearer) grants access
+ * to: while it uploads, and shortly after. Once that's over, a clip that's
+ * still there looks the same as one that's gone, so whoever sent it can't
+ * use the token to tell whether the athlete kept it.
+ */
 async function authorizeUpload(c: Context<AppEnv>, db: Db): Promise<FileRow | null> {
   const token = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
   const fileId = c.req.param("fileId");
   if (!token || !fileId) return null;
   const file = await db.select().from(files).where(eq(files.id, fileId)).get();
   if (!file || file.uploadTokenHash !== (await sha256Hex(token))) return null;
+  if (file.status === "complete" && (file.completedAt ?? 0) < Date.now() - THUMBNAIL_GRACE_MS) {
+    return null;
+  }
   return file;
 }
 
@@ -88,6 +107,10 @@ export const uploadRoutes = new Hono<AppEnv>()
     if (await rateLimited(c.env, `pass:${ip}`)) {
       return fail(c, 429, "rate_limited", "Too many attempts. Try again in a minute.");
     }
+    // Signed in, it's the account sending, and one Hop's team stopped
+    // sending (routes/admin.ts) can't do it here either.
+    const user = c.get("user");
+    if (user && user.sendSuspendedAt !== null) return failSender(c, "sending_suspended");
     const hopId = c.req.param("hopId");
     const db = getDb(c.env.DB);
     const hop = await db.select().from(hops).where(eq(hops.id, hopId)).get();
@@ -96,7 +119,7 @@ export const uploadRoutes = new Hono<AppEnv>()
     // Before the challenge is checked, so a blocked sender hears it at once.
     // Uploads check again: this is only the early word.
     const sender = await senderKey(c);
-    if (await isBlocked(db, hop.ownerId, sender, c.get("user")?.id ?? null)) {
+    if (await isBlocked(db, hop.ownerId, sender, user?.id ?? null)) {
       return fail(c, 403, "blocked", BLOCKED_MESSAGE);
     }
 
@@ -134,6 +157,9 @@ export const uploadRoutes = new Hono<AppEnv>()
       }
       const problem = senderProblem(user);
       if (problem) return failSender(c, problem);
+    } else if (user && user.sendSuspendedAt !== null) {
+      // Signed in on the website, it's the same account sending.
+      return failSender(c, "sending_suspended");
     }
 
     const ip = clientIp(c);
@@ -219,8 +245,7 @@ export const uploadRoutes = new Hono<AppEnv>()
         and (select status from ${hops} where id = ${hop.id}) = 'open'
         -- And not from someone the owner blocked.
         and not ${blockedSql(hop.ownerId, sender, user?.id ?? null)}
-        ${account !== null ? sql`and ${sendLimitSql(account, hop.ownerId, input.size, now)} is null` : sql``}
-      returning id
+        ${account !== null ? sql`and ${sendLimitSql(account, hop.ownerId, input.size, now)} is null returning id` : sql``}
     `;
     const reserved =
       account === null
@@ -276,6 +301,7 @@ export const uploadRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
     if (file?.status !== "pending" || !file.multipartUploadId) return fail(c, 404, "not_found");
+    if (expired(file)) return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
     const { partNumbers } = c.req.valid("json");
     if (partNumbers.some((n) => n > file.partCount)) return fail(c, 400, "invalid_part");
     if (!(await holdReservation(db, file))) {
@@ -312,6 +338,7 @@ export const uploadRoutes = new Hono<AppEnv>()
     const expected =
       parts.length === file.partCount && parts.every((p, i) => p.partNumber === i + 1);
     if (!expected) return fail(c, 400, "missing_parts", "Some parts of the file are missing.");
+    if (expired(file)) return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
 
     if (!(await holdReservation(db, file))) {
       return fail(c, 507, "hop_full", "This Hop is full right now.");
@@ -352,7 +379,7 @@ export const uploadRoutes = new Hono<AppEnv>()
     if (!finished) {
       // Cleanup claimed this upload while it was completing; don't leave the object behind.
       await c.env.BUCKET.delete(file.r2Key);
-      return fail(c, 410, "upload_expired", "This upload expired. Please upload the file again.");
+      return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
     }
     // After the response: the athlete's Live Activity counts the new clip.
     c.executionCtx.waitUntil(
@@ -367,9 +394,6 @@ export const uploadRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
     if (!file || file.status === "deleting") return fail(c, 404, "not_found");
-    const lateThumbnail =
-      file.status === "complete" && (file.completedAt ?? 0) < Date.now() - THUMBNAIL_GRACE_MS;
-    if (lateThumbnail) return fail(c, 409, "too_late");
     if (c.req.header("content-type") !== "image/jpeg") return fail(c, 415, "unsupported_type");
 
     let body: Uint8Array;
@@ -399,15 +423,16 @@ export const uploadRoutes = new Hono<AppEnv>()
   })
 
   /**
-   * Contributor cancelled before completing. An upload from the app then
-   * leaves the sender's log too: what never arrived doesn't count against
-   * their limits (lib/sending.ts).
+   * Contributor cancelled before completing. From the app, the sender gets
+   * its bytes back but it still counts as an upload started (lib/sending.ts),
+   * so starting and cancelling uploads can't be used to measure, over and
+   * over, how much room the athlete has left.
    */
   .delete("/uploads/:fileId", async (c) => {
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
     if (file?.status !== "pending") return fail(c, 404, "not_found");
     await removeFile(c.env, db, file);
-    await db.delete(sends).where(eq(sends.fileId, file.id));
+    await db.update(sends).set({ size: 0 }).where(eq(sends.fileId, file.id));
     return c.json({ ok: true });
   });

@@ -66,6 +66,13 @@ export const PENDING_RESERVATION_MS = 60 * 60 * 1000;
 /** Uploads with no activity for this long are aborted and removed. */
 export const PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * An upload has this long from its start to finish, however busy it keeps,
+ * so no one can hold a place on someone's Hop for good by signing a part now
+ * and then. The largest file takes hours on a slow connection, not a day.
+ */
+export const PENDING_UPLOAD_MAX_MS = 24 * 60 * 60 * 1000;
+
 /** Limits per Turnstile pass, so one solved challenge can't flood a Hop. */
 export const MAX_ACTIVE_UPLOADS_PER_PASS = 6;
 export const MAX_UPLOADS_PER_PASS = 300;
@@ -76,7 +83,8 @@ export const MAX_UPLOADS_PER_PASS = 300;
  * free: the clips count against the receiver's storage, which still applies
  * on top. Each limit counts the uploads the sender started from the app (a
  * log of its own, so deleting received clips gives nothing back), over a
- * rolling window. An upload cancelled before it finished doesn't count.
+ * rolling window, and any still uploading however old. An upload cancelled
+ * before it finished gives its bytes back, but still counts as one started.
  */
 
 /** How far back the daily limits look. */

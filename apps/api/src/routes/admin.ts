@@ -36,7 +36,8 @@ export const adminRoutes = new Hono<AppEnv>()
   /**
    * Stops an account sending clips from the app, or lets it again
    * (routes/send.ts): its lookups, passes and uploads are refused with
-   * `sending_suspended`. `:user` is the account's ID (usr_…) or handle.
+   * `sending_suspended`. `:user` is the account's @handle, or else its ID
+   * (usr_…): a handle may look like an ID, so the "@" says which.
    * Stopping keeps the time it first stopped.
    */
   .put(
@@ -53,7 +54,7 @@ export const adminRoutes = new Hono<AppEnv>()
           sendSuspendedAt: suspended ? sql`coalesce(${users.sendSuspendedAt}, ${now})` : null,
           updatedAt: now,
         })
-        .where(who.startsWith("usr_") ? eq(users.id, who) : eq(users.handle, normalizeHandle(who)))
+        .where(who.startsWith("@") ? eq(users.handle, normalizeHandle(who)) : eq(users.id, who))
         .returning({ id: users.id, handle: users.handle, sendSuspendedAt: users.sendSuspendedAt })
         .get();
       if (!saved) return fail(c, 404, "not_found");

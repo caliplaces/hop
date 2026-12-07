@@ -1,5 +1,6 @@
 import {
   MIN_FILE_BYTES,
+  PENDING_UPLOAD_MAX_MS,
   PLANS,
   type PublicHop,
   SEND_BYTES_PER_DAY,
@@ -216,6 +217,20 @@ async function send(handle = "alex", size?: number) {
   const { pass: p, hopId } = await pass(handle);
   return upload(hopId, p, { size });
 }
+
+type Started = { fileId: string; uploadToken: string };
+
+/** Calls one of an upload's own routes, with its token. */
+const withToken = (started: Started, path: string, init: RequestInit) =>
+  call(`/uploads/${started.fileId}${path}`, init, { token: started.uploadToken });
+const signParts = (started: Started) =>
+  withToken(started, "/parts", { method: "POST", body: JSON.stringify({ partNumbers: [1] }) });
+const finish = (started: Started) =>
+  withToken(started, "/complete", {
+    method: "POST",
+    body: JSON.stringify({ parts: [{ partNumber: 1, etag: "etag" }] }),
+  });
+const cancel = (started: Started) => withToken(started, "", { method: "DELETE" });
 
 const body = async (response: Response) => (await response.json()) as Record<string, unknown>;
 const pending = () => db.select().from(files).where(eq(files.status, "pending"));
@@ -726,21 +741,58 @@ describe("the sender's limits", () => {
     expect(await body(await askPass("alex"))).toMatchObject({ error: "send_limit_recipient" });
   });
 
-  it("give back an upload the sender cancelled before it finished", async () => {
+  it("give back the bytes of an upload the sender cancelled before it finished", async () => {
+    const { pass: p, hopId } = await pass("alex");
+    await sent(1, { to: "usr_a", size: SEND_PER_RECIPIENT_BYTES_PER_DAY - 2 * GiB });
+    const started = (await (await upload(hopId, p, { size: GiB })).json()) as Started;
+    expect(await body(await upload(hopId, p, { size: GiB + 1 }))).toMatchObject({
+      error: "send_limit_recipient",
+    });
+    expect((await cancel(started)).status).toBe(200);
+    expect((await upload(hopId, p, { size: GiB + 1 })).status).toBe(201);
+  });
+
+  it("still count a cancelled upload as one started, so it can't measure the athlete's room again and again", async () => {
     const { pass: p, hopId } = await pass("alex");
     await sent(SEND_PER_RECIPIENT_FILES_PER_DAY - 1, { to: "usr_a" });
-    const started = (await (await upload(hopId, p)).json()) as {
-      fileId: string;
-      uploadToken: string;
-    };
+    const started = (await (await upload(hopId, p)).json()) as Started;
+    expect((await cancel(started)).status).toBe(200);
     expect(await body(await upload(hopId, p))).toMatchObject({ error: "send_limit_recipient" });
-    const cancelled = await call(
-      `/uploads/${started.fileId}`,
-      { method: "DELETE" },
-      { token: started.uploadToken },
+    expect(await logged()).toContainEqual(
+      expect.objectContaining({ fileId: started.fileId, size: 0 }),
     );
-    expect(cancelled.status).toBe(200);
-    expect((await upload(hopId, p)).status).toBe(201);
+  });
+
+  it("keep counting an upload still under way, however long ago it started", async () => {
+    const { pass: p, hopId } = await pass("alex");
+    expect((await upload(hopId, p, { size: 5 * GiB })).status).toBe(201);
+    // Two days on, and kept going a part at a time: still holding its place.
+    const then = Date.now() - 2 * DAY;
+    await db.update(sends).set({ createdAt: then });
+    await db.update(files).set({ createdAt: then });
+    expect(await body(await upload(hopId, p, { size: 3 * GiB }))).toMatchObject({
+      error: "send_limit_recipient",
+    });
+    // Finished, it's a send from two days ago.
+    await db.update(files).set({ status: "complete", completedAt: then });
+    expect((await upload(hopId, p, { size: 3 * GiB })).status).toBe(201);
+  });
+
+  it("can't be got round by keeping an upload going: it has a day to finish", async () => {
+    env = {
+      ...env,
+      R2_ACCOUNT_ID: "test",
+      R2_ACCESS_KEY_ID: "test",
+      R2_SECRET_ACCESS_KEY: "test",
+      R2_BUCKET_NAME: "hop",
+    };
+    const started = (await (await send("alex")).json()) as Started;
+    expect((await signParts(started)).status).toBe(200);
+    await db.update(files).set({ createdAt: Date.now() - PENDING_UPLOAD_MAX_MS - MIN });
+    for (const response of [await signParts(started), await finish(started)]) {
+      expect(response.status).toBe(410);
+      expect(await body(response)).toMatchObject({ error: "upload_expired" });
+    }
   });
 
   it("don't count an upload that never started on our side", async () => {
@@ -843,6 +895,29 @@ describe("after sending", () => {
     expect(pushes).toEqual([{ title: "2 new clips on your Hop", body: "⁨@sam⁩ sent you clips." }]);
   });
 
+  it("the upload's token can't tell, once it's done with, whether the athlete kept the clip", async () => {
+    const kept = (await (await send("alex")).json()) as Started;
+    const deleted = (await (await send("alex")).json()) as Started;
+    // Just finished, a retried completion still succeeds.
+    await db.update(files).set({ status: "complete", completedAt: Date.now() - MIN });
+    expect(await body(await finish(kept))).toEqual({ ok: true });
+
+    await db.update(files).set({ completedAt: Date.now() - HOUR - MIN });
+    await db.delete(files).where(eq(files.id, deleted.fileId));
+    const answers = async (started: Started) =>
+      Promise.all(
+        [
+          await finish(started),
+          await withToken(started, "/thumbnail", { method: "PUT", body: "jpeg" }),
+          await signParts(started),
+          await cancel(started),
+        ].map(async (response) => [response.status, await response.json()]),
+      );
+    const fromKept = await answers(kept);
+    expect(fromKept).toEqual(Array(4).fill([404, { error: "not_found" }]));
+    expect(await answers(deleted)).toEqual(fromKept);
+  });
+
   it("the sender hears nothing more than the upload's own answers", async () => {
     const { pass: p, hopId } = await pass("alex");
     const response = await upload(hopId, p);
@@ -906,6 +981,55 @@ describe("stopping an account sending", () => {
     expect((await upload(hopId, p)).status).toBe(201);
   });
 
+  it("stops the account sending as itself from the website too", async () => {
+    const admin = await appSession("usr_admin");
+    expect((await suspend("@sam", true, admin)).status).toBe(200);
+    const website = await signPayload<HopPass>(env.SESSION_SECRET, {
+      purpose: "hop-pass",
+      exp: Date.now() + HOUR,
+      hopId: "hop_a",
+      passId: randomToken(12),
+      sender: "browser",
+    });
+    const signedIn = { token: null, cookie: samWeb };
+    for (const response of [
+      await call(
+        "/hops/hop_a/pass",
+        { method: "POST", body: JSON.stringify({ turnstileToken: "token" }) },
+        signedIn,
+      ),
+      await upload("hop_a", website, { as: signedIn }),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(await body(response)).toMatchObject({ error: "sending_suspended" });
+    }
+    // Signed out, they're any visitor, credited as no one.
+    expect((await upload("hop_a", website, { as: { token: null } })).status).toBe(201);
+  });
+
+  it("tells a handle from an account ID by its @", async () => {
+    const admin = await appSession("usr_admin");
+    const now = Date.now();
+    await db.insert(users).values({
+      id: "usr_x",
+      oidcSub: "sub-usr_x",
+      email: "x@example.com",
+      emailVerified: true,
+      handle: "usr_s",
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(await body(await suspend("usr_s", true, admin))).toMatchObject({
+      id: "usr_s",
+      handle: "sam",
+    });
+    expect(await body(await suspend("@usr_s", true, admin))).toMatchObject({
+      id: "usr_x",
+      handle: "usr_s",
+    });
+    expect((await suspend("sam", true, admin)).status).toBe(404);
+  });
+
   it("needs an account that's there, and a yes or no", async () => {
     const admin = await appSession("usr_admin");
     expect((await suspend("nobody", true, admin)).status).toBe(404);
@@ -920,6 +1044,16 @@ describe("the log of sends", () => {
     await sent(3, { ago: DAY - HOUR });
     await cleanup(env);
     expect(await logged()).toHaveLength(3);
+  });
+
+  it("is kept while its upload is still going, however old", async () => {
+    await send("alex");
+    await db.update(sends).set({ createdAt: Date.now() - 2 * DAY });
+    await cleanup(env);
+    expect(await logged()).toHaveLength(1);
+    await db.update(files).set({ status: "complete", completedAt: Date.now() });
+    await cleanup(env);
+    expect(await logged()).toEqual([]);
   });
 
   it("goes with the sender's account", async () => {

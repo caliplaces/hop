@@ -73,8 +73,10 @@ export function failLimit(c: Context<AppEnv>, limit: SendLimit) {
  * `ownerId` would go past, or null if it fits. Counts their log of uploads
  * started from the app (`sends`) over the last day, read through
  * sends_sender_idx, and which of those are still uploading (by each
- * upload's ID). `active: false` leaves out uploads under way, for a pass,
- * which can wait for them.
+ * upload's ID). One still uploading counts however long ago it started, so
+ * holding uploads open can't add a day's worth of reserved storage each day.
+ * `active: false` leaves out uploads under way, for a pass, which can wait
+ * for them.
  *
  * One expression, both for the upload's own insert (so two at once can't
  * both take the last place) and for saying which limit it was.
@@ -97,7 +99,8 @@ export function sendLimitSql(
     from ${sends}
       -- Left: a clip the athlete deleted still counts, as nothing uploading.
       left join ${files} as uploading on uploading.id = ${sends.fileId}
-    where ${sends.senderId} = ${senderId} and ${sends.createdAt} > ${now - SEND_WINDOW_MS}
+    where ${sends.senderId} = ${senderId}
+      and (${sends.createdAt} > ${now - SEND_WINDOW_MS} or uploading.status = 'pending')
   `;
   return sql<SendLimit | null>`(select case
       when day_files >= ${SEND_FILES_PER_DAY} or day_bytes + ${size} > ${SEND_BYTES_PER_DAY}
