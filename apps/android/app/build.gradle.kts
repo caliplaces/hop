@@ -58,7 +58,7 @@ android {
         // Each upload to Play needs a higher one: -Phop.versionCode=<yyyymmdd><n>,
         // like the iPhone app's build numbers.
         versionCode = providers.gradleProperty("hop.versionCode").orElse("1").get().toInt()
-        versionName = "1.0.0"
+        versionName = "1.1.0"
         firebase()
     }
 

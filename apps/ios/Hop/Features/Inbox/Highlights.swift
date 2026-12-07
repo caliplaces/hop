@@ -12,6 +12,7 @@ struct HighlightsView: View {
     @Environment(HopPlus.self) private var hopPlus
     @State private var showingHopPlus = false
 
+    private var color: PaletteColor { session.me?.paletteColor ?? Palette.brand }
     private var status: PlanStatus? { hopPlus.status }
     private var isFree: Bool { status?.plan == .free }
     private var count: Int {
@@ -34,8 +35,18 @@ struct HighlightsView: View {
                     : "Open a clip and tap the star to keep it here, from any event.")
             } actions: {
                 if isFree {
-                    Button("Get Hop+") { showingHopPlus = true }
-                        .buttonStyle(.glassProminent)
+                    // Styled like the empty Inbox's "Share my link": filled
+                    // with the athlete's colour, with text that reads on it.
+                    Button { showingHopPlus = true } label: {
+                        Text("Get Hop+")
+                            .font(.headline)
+                            .foregroundStyle(color.onColor)
+                            .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    .tint(color.color)
+                    .padding(.top, 8)
                 }
             }
         }
