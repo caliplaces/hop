@@ -144,7 +144,7 @@ export function Terms() {
         </blockquote>
       </Section>
 
-      <Section title="The Hop app and Hop+ in it">
+      <Section title="The Hop apps and Hop+ in them">
         <p>
           The Hop app for iPhone is licensed to you under Apple’s{" "}
           <a
@@ -153,11 +153,13 @@ export function Terms() {
           >
             standard end user license agreement
           </a>
-          , along with these terms.
+          , along with these terms. The Hop app for Android is licensed to you under these terms,
+          and Google Play’s terms apply to getting it from Google Play.
         </p>
         <p>
-          Hop+ bought in the app is billed by Apple, under Apple’s terms. Manage or cancel it, and
-          ask for refunds, in your Apple Account’s subscriptions.
+          Hop+ bought in the iPhone app is billed by Apple, under Apple’s terms. Manage or cancel
+          it, and ask for refunds, in your Apple Account’s subscriptions. The Android app doesn’t
+          sell Hop+, but Hop+ from the website or the iPhone app works in it too.
         </p>
       </Section>
 
@@ -165,7 +167,7 @@ export function Terms() {
         <p>
           You can delete your account anytime, in the app or on the website. Hop+ from the website
           is cancelled with it, at once, and the rest of the period isn’t refunded. Hop+ from the
-          app isn’t: cancel it with Apple.
+          iPhone app isn’t: cancel it with Apple.
         </p>
       </Section>
 
