@@ -1,63 +1,10 @@
-import {
-  type HighlightsChange,
-  type InboxFile,
-  type InboxPage,
-  MAX_HIGHLIGHTS_PER_REQUEST,
-} from "@hop/shared";
-import {
-  type InfiniteData,
-  type QueryClient,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useFeedback } from "../../components/ui/feedback";
-import { ApiError, api } from "../../lib/api";
+import { ApiError } from "../../lib/api";
 import { queries } from "../../lib/queries";
 import { HopPlusDialog } from "../plus/HopPlusOffer";
-
-type Pages = InfiniteData<InboxPage, string | null>;
-
-/**
- * Marks the clips kept (or not) wherever they're on show: every list of
- * clips and every cover. Taken out of Highlights, they leave its list too.
- */
-function markKept(queryClient: QueryClient, ids: Set<string>, kept: boolean) {
-  const mark = (file: InboxFile) => (ids.has(file.id) ? { ...file, kept } : file);
-  queryClient.setQueriesData<Pages>(
-    { queryKey: ["files"] },
-    (data) =>
-      data && { ...data, pages: data.pages.map((p) => ({ ...p, files: p.files.map(mark) })) },
-  );
-  queryClient.setQueriesData<InboxFile[]>({ queryKey: ["cover"] }, (data) => data?.map(mark));
-  if (!kept) {
-    queryClient.setQueryData<Pages>(
-      ["highlights"],
-      (data) =>
-        data && {
-          ...data,
-          pages: data.pages.map((p) => ({ ...p, files: p.files.filter((f) => !ids.has(f.id)) })),
-        },
-    );
-  }
-}
-
-/** Every list and cover of clips: what keeping changes. */
-const SHOWING = [["files"], ["cover"], ["highlights"]];
-
-/** Keeps the clips (or takes them out), 100 at a time; answers with those changed. */
-async function send(ids: string[], keep: boolean): Promise<string[]> {
-  const changed: string[] = [];
-  for (let i = 0; i < ids.length; i += MAX_HIGHLIGHTS_PER_REQUEST) {
-    const result = await api<HighlightsChange>(`/me/highlights/${keep ? "add" : "remove"}`, {
-      method: "POST",
-      json: { ids: ids.slice(i, i + MAX_HIGHLIGHTS_PER_REQUEST) },
-    });
-    changed.push(...result.ids);
-  }
-  return changed;
-}
+import { changeHighlights } from "./changeHighlights";
 
 /** "Kept in Highlights", "Removed 3 clips from Highlights". */
 function changed(count: number, keep: boolean): string {
@@ -92,35 +39,24 @@ export function useHighlights() {
     );
   };
 
-  const mutation = useMutation({
-    mutationFn: ({ ids, keep }: { ids: string[]; keep: boolean }) => send(ids, keep),
-    onMutate: async ({ ids, keep }) => {
-      // A read already on its way would land on top with the old stars.
-      await Promise.all(SHOWING.map((queryKey) => queryClient.cancelQueries({ queryKey })));
-      markKept(queryClient, new Set(ids), keep);
-    },
-    onSuccess: (ids, { keep }) => {
-      // Again, over any read that came back meanwhile from before the change.
-      markKept(queryClient, new Set(ids), keep);
-      toast(changed(ids.length, keep));
-    },
-    onError: (error) => {
-      // What's on show was marked ahead of the answer: back to the truth.
-      queryClient.invalidateQueries({ queryKey: ["files"] });
-      queryClient.invalidateQueries({ queryKey: ["cover"] });
-      if (error instanceof ApiError && error.code === "hop_plus_required") {
-        queryClient.invalidateQueries({ queryKey: ["plan"] });
-        offerPlus((plan.data?.highlights?.clips ?? 0) > 0);
-      } else {
-        toast("Highlights couldn’t be changed. Try again.", "error");
-      }
-    },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["highlights"] });
-      queryClient.invalidateQueries({ queryKey: ["cover", "highlights"] });
-      queryClient.invalidateQueries({ queryKey: ["plan"] });
-    },
-  });
+  const mutation = useMutation(
+    changeHighlights(queryClient, {
+      changed: (ids, keep) => toast(changed(ids.length, keep)),
+      failed: (reason, done) => {
+        if (reason instanceof ApiError && reason.code === "hop_plus_required") {
+          queryClient.invalidateQueries({ queryKey: ["plan"] });
+          offerPlus((plan.data?.highlights?.clips ?? 0) > 0);
+        } else {
+          toast(
+            done.length > 0
+              ? "Not every clip could be changed. Try again."
+              : "Highlights couldn’t be changed. Try again.",
+            "error",
+          );
+        }
+      },
+    }),
+  );
 
   /** Keeps the clips (or takes them out); true once Highlights changed. */
   const change = async (ids: string[], keep: boolean): Promise<boolean> => {

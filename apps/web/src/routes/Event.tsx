@@ -144,6 +144,14 @@ function EventPage({ me }: { me: AthleteMe }) {
       <div className="mt-6">
         {filesQuery.isPending ? (
           <FileGridSkeleton />
+        ) : !filesQuery.data ? (
+          // The first read failed: not the same as having none.
+          <EmptyState
+            title="Couldn’t load these clips"
+            action={<Button onClick={() => filesQuery.refetch()}>Try again</Button>}
+          >
+            Check your connection and try again.
+          </EmptyState>
         ) : files.length === 0 ? (
           <EmptyState title="No clips here yet">
             {hop?.id === me.activeHopId
