@@ -114,7 +114,7 @@ function HighlightsPage({ me }: { me: AthleteMe }) {
         <div className="min-w-0">
           <h1 className="truncate text-4xl font-bold tracking-tight">Highlights</h1>
           <p className="mt-1 text-[15px] text-muted tabular-nums">
-            {filesQuery.isPending ? " " : highlightsSummary(clips)}
+            {filesQuery.data ? highlightsSummary(clips) : " "}
           </p>
         </div>
         {files.length > 0 && !selecting && (
@@ -142,6 +142,14 @@ function HighlightsPage({ me }: { me: AthleteMe }) {
       <div className="mt-6">
         {filesQuery.isPending ? (
           <FileGridSkeleton />
+        ) : !filesQuery.data ? (
+          // The first read failed: not the same as having none.
+          <EmptyState
+            title="Couldn’t load your Highlights"
+            action={<Button onClick={() => filesQuery.refetch()}>Try again</Button>}
+          >
+            Check your connection and try again.
+          </EmptyState>
         ) : files.length === 0 ? (
           <EmptyState
             title={free ? "Keep your best clips" : "No Highlights yet"}
