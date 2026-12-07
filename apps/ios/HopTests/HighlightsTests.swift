@@ -135,6 +135,20 @@ struct HighlightsTests {
         #expect(model.clips[InboxModel.highlights]?.items.map(\.id) == ["c"])
     }
 
+    @Test func theClipShowingFollowsAChangeMadeElsewhere() async throws {
+        serve()
+        let (model, api) = await loaded()
+        let a = try #require(model.clips["jam"]?.items.first)
+        #expect(try await model.setKept(a, true, api: api))
+        // The viewer holds on to a, kept, from Highlights.
+        let showing = try #require(model.clips[InboxModel.highlights]?.items.first { $0.id == "a" })
+        // Then it's taken out on the website (the API lists it unkept), and
+        // a refresh says so.
+        await model.refresh(api: api, activeHopId: nil)
+        #expect(model.clips[InboxModel.highlights]?.items.map(\.id) == ["c"])
+        #expect(!model.latest(showing).isKept)
+    }
+
     @Test func aRefusedKeepLeavesTheClipTakenOut() async throws {
         serve(add: { (403, #"{"error":"hop_plus_required","message":"Highlights come with Hop+."}"#) })
         let (model, api) = await loaded()
@@ -157,6 +171,28 @@ struct HighlightsTests {
         #expect(model.clips["jam"]?.items.map(\.id) == ["a", "b"])
         #expect(model.clips[InboxModel.highlights]?.items.isEmpty == true)
         #expect(model.hops.first?.fileCount == 2)
+    }
+
+    @Test func aDeletedClipStaysOutWhenItsChangeFailsAfter() async throws {
+        serve()
+        server.reply = { [reply = server.reply] request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("DELETE", _): (200, #"{"ok":true}"#)
+            case (_, "/api/me/highlights/remove"): (403, #"{"error":"hop_plus_required","message":"Highlights come with Hop+."}"#)
+            default: reply(request)
+            }
+        }
+        let (model, api) = await loaded()
+        let c = try #require(model.clips[InboxModel.highlights]?.items.first)
+        // Taking c out is on its way when it's deleted; then it fails.
+        server.held = ["/api/me/highlights/remove"]
+        let removing = Task { try await model.setKept(c, false, api: api) }
+        try await server.waitForRequest("/api/me/highlights/remove")
+        try await model.delete(c, api: api)
+        server.release()
+        _ = await removing.result
+        #expect(model.clips[InboxModel.highlights]?.items.isEmpty == true)
+        #expect(model.clips["jam"]?.items.map(\.id) == ["a", "b"])
     }
 
     @Test func aDeletedClipDoesntComeBackWithAPageAskedForBefore() async throws {

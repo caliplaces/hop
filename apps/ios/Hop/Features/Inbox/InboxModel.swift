@@ -230,9 +230,15 @@ final class InboxModel {
     }
 
     /// A clip from a page, kept or not as last changed here, unless the page
-    /// was asked for after the API confirmed the change, and so has it.
+    /// was asked for after the API confirmed the change. Then the page is
+    /// newer, as when it was changed on the website since, and what it says
+    /// is what's known from now on, for a clip still showing too.
     private func withChanges(_ clip: Clip, page ticket: Int) -> Clip {
-        guard let change = keptChanges[clip.id], change.predates(ticket) else { return clip }
+        guard let change = keptChanges[clip.id] else { return clip }
+        guard change.predates(ticket) else {
+            keptChanges[clip.id] = KeptChange(clip: clip, settledAfter: ticket)
+            return clip
+        }
         return Self.clip(clip, kept: change.kept)
     }
 
@@ -266,6 +272,8 @@ final class InboxModel {
         }
         guard var list = clips[Self.highlights], list.loadedOnce else { return }
         if kept {
+            // Not one that's gone, as when a change fails after a delete.
+            guard !dropped.contains(clip.id) else { return }
             Self.insert(clip, into: &list)
         } else {
             list.items.removeAll { $0.id == clip.id }
