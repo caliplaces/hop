@@ -31,6 +31,7 @@ import { blockedSql, isBlocked, senderKey } from "../lib/senders";
 import {
   failLimit,
   failSender,
+  resumeRoomSql,
   senderProblem,
   sendLimitReached,
   sendLimitSql,
@@ -61,9 +62,10 @@ async function rateLimited(env: Env, key: string): Promise<boolean> {
 
 /**
  * Resolves the file an upload token (Authorization: Bearer) grants access
- * to: while it uploads, and shortly after. Once that's over, a clip that's
- * still there looks the same as one that's gone, so whoever sent it can't
- * use the token to tell whether the athlete kept it.
+ * to: while it uploads, and shortly after it finishes. Anything else, a clip
+ * finished over an hour ago, held for a report or being removed, looks the
+ * same as one that's gone, so whoever sent it can't use the token to tell
+ * whether the athlete kept it.
  */
 async function authorizeUpload(c: Context<AppEnv>, db: Db): Promise<FileRow | null> {
   const token = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
@@ -71,20 +73,26 @@ async function authorizeUpload(c: Context<AppEnv>, db: Db): Promise<FileRow | nu
   if (!token || !fileId) return null;
   const file = await db.select().from(files).where(eq(files.id, fileId)).get();
   if (!file || file.uploadTokenHash !== (await sha256Hex(token))) return null;
-  if (file.status === "complete" && (file.completedAt ?? 0) < Date.now() - THUMBNAIL_GRACE_MS) {
-    return null;
-  }
-  return file;
+  const live =
+    file.status === "pending" ||
+    (file.status === "complete" && (file.completedAt ?? 0) >= Date.now() - THUMBNAIL_GRACE_MS);
+  return live ? file : null;
 }
 
 /**
  * Keep (or re-take) a pending upload's quota reservation, atomically. A live
  * reservation is just refreshed. One that lapsed after an hour of inactivity
  * only comes back if the owner's quota still has room, so an old upload token
- * can't be used to slip past the quota later. False means the Hop is full or
- * the upload is no longer pending.
+ * can't be used to slip past the quota later; and, from the app, if the
+ * sender has a place free among their uploads under way, so idle uploads
+ * can't come back past that limit (lib/sending.ts). Otherwise it says which
+ * stood in the way. The Hop being full is also the answer for an upload no
+ * longer pending.
  */
-async function holdReservation(db: Db, file: FileRow): Promise<boolean> {
+async function holdReservation(
+  db: Db,
+  file: FileRow,
+): Promise<"held" | "hop_full" | "too_many_uploads"> {
   const now = Date.now();
   const activeSince = now - PENDING_RESERVATION_MS;
   const result = await db.run(sql`
@@ -92,13 +100,24 @@ async function holdReservation(db: Db, file: FileRow): Promise<boolean> {
     where id = ${file.id} and status = 'pending' and (
       last_activity_at > ${activeSince}
       or (
-        select coalesce(sum(size), 0) from ${files}
-        where owner_id = ${file.ownerId} and id != ${file.id}
-          and (status = 'complete' or (status = 'pending' and last_activity_at > ${activeSince}))
-      ) + ${file.size} <= ${storageLimitSql(file.ownerId, now)}
+        (
+          select coalesce(sum(size), 0) from ${files}
+          where owner_id = ${file.ownerId} and id != ${file.id}
+            and (status = 'complete' or (status = 'pending' and last_activity_at > ${activeSince}))
+        ) + ${file.size} <= ${storageLimitSql(file.ownerId, now)}
+        and ${resumeRoomSql(file.id, now)}
+      )
     )
   `);
-  return result.meta.changes === 1;
+  if (result.meta.changes === 1) return "held";
+  const room = await db.get<{ free: number }>(sql`select ${resumeRoomSql(file.id, now)} as free`);
+  return room?.free ? "hop_full" : "too_many_uploads";
+}
+
+/** Why an upload couldn't keep going, as holdReservation says it. */
+function failHold(c: Context<AppEnv>, hold: "hop_full" | "too_many_uploads") {
+  if (hold === "too_many_uploads") return failLimit(c, hold);
+  return fail(c, 507, "hop_full", "This Hop is full right now.");
 }
 
 export const uploadRoutes = new Hono<AppEnv>()
@@ -304,9 +323,8 @@ export const uploadRoutes = new Hono<AppEnv>()
     if (expired(file)) return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
     const { partNumbers } = c.req.valid("json");
     if (partNumbers.some((n) => n > file.partCount)) return fail(c, 400, "invalid_part");
-    if (!(await holdReservation(db, file))) {
-      return fail(c, 507, "hop_full", "This Hop is full right now.");
-    }
+    const hold = await holdReservation(db, file);
+    if (hold !== "held") return failHold(c, hold);
 
     // Uploads already in flight may finish after a Hop is closed; closing only
     // stops new uploads from starting.
@@ -340,9 +358,8 @@ export const uploadRoutes = new Hono<AppEnv>()
     if (!expected) return fail(c, 400, "missing_parts", "Some parts of the file are missing.");
     if (expired(file)) return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
 
-    if (!(await holdReservation(db, file))) {
-      return fail(c, 507, "hop_full", "This Hop is full right now.");
-    }
+    const hold = await holdReservation(db, file);
+    if (hold !== "held") return failHold(c, hold);
 
     const multipart = c.env.BUCKET.resumeMultipartUpload(file.r2Key, file.multipartUploadId);
     const object = await multipart.complete(
@@ -393,7 +410,7 @@ export const uploadRoutes = new Hono<AppEnv>()
   .put("/uploads/:fileId/thumbnail", async (c) => {
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
-    if (!file || file.status === "deleting") return fail(c, 404, "not_found");
+    if (!file) return fail(c, 404, "not_found");
     if (c.req.header("content-type") !== "image/jpeg") return fail(c, 415, "unsupported_type");
 
     let body: Uint8Array;
@@ -432,7 +449,21 @@ export const uploadRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
     if (file?.status !== "pending") return fail(c, 404, "not_found");
-    await removeFile(c.env, db, file);
-    await db.update(sends).set({ size: 0 }).where(eq(sends.fileId, file.id));
+    try {
+      await removeFile(c.env, db, file);
+    } finally {
+      // Its bytes come back once it has stopped, even if removing what it
+      // uploaded then failed (the cleanup finishes that, and a retried
+      // cancel finds nothing pending). Still pending, it hasn't stopped.
+      await db
+        .update(sends)
+        .set({ size: 0 })
+        .where(
+          and(
+            eq(sends.fileId, file.id),
+            sql`not exists (select 1 from ${files} where ${files.id} = ${file.id} and ${files.status} = 'pending')`,
+          ),
+        );
+    }
     return c.json({ ok: true });
   });

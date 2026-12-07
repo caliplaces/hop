@@ -128,6 +128,28 @@ export async function sendLimitReached(
   return row?.limit ?? null;
 }
 
+/**
+ * SQL: whether this upload may be under way again after idling, as far as
+ * its sender's limit on uploads under way at once goes: true if fewer than
+ * that many of their other uploads are. An upload is idle after an hour
+ * without activity and then stops counting, so without this, idle uploads
+ * coming back could add to the ones started since. Always true for the
+ * website's uploads, which aren't in the log. Reads the log through its
+ * primary key and sends_sender_idx, and each upload by its ID.
+ */
+export function resumeRoomSql(fileId: string, now: number): SQL {
+  return sql`(
+    select count(*) from ${sends}
+      -- Cross, and the unary +, keep SQLite on the sender's own rows first,
+      -- never every upload under way on Hop by the status index.
+      cross join ${files} as uploading on uploading.id = ${sends.fileId}
+    where ${sends.senderId} = (select sender_id from ${sends} where file_id = ${fileId})
+      and ${sends.fileId} != ${fileId}
+      and +uploading.status = 'pending'
+      and +uploading.last_activity_at > ${now - PENDING_RESERVATION_MS}
+  ) < ${SEND_ACTIVE_UPLOADS}`;
+}
+
 /** Whether there's room for even the smallest clip, as a pass checks. */
 export function passLimitReached(db: Db, senderId: string, ownerId: string, now: number) {
   return sendLimitReached(db, senderId, ownerId, MIN_FILE_BYTES, now, { active: false });

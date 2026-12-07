@@ -36,6 +36,8 @@ let env: Env;
 let db: ReturnType<typeof getDb>;
 /** Every statement run, to check SQLite's plans for them. */
 let queries: [string, SqliteValue[]][];
+/** Makes the next statement matching it fail, as D1 sometimes does. */
+let failQuery: RegExp | null;
 /** Which limiters let the next request through, and the keys each was asked about. */
 let allow: Record<"send" | "sendIp" | "upload", boolean>;
 let limited: Record<"send" | "sendIp" | "upload", string[]>;
@@ -72,7 +74,16 @@ async function appSession(userId: string) {
  */
 beforeEach(async () => {
   queries = [];
-  const DB = createTestD1({ onQuery: (query, params) => queries.push([query, params]) });
+  failQuery = null;
+  const DB = createTestD1({
+    onQuery: (query, params) => {
+      if (failQuery?.test(query)) {
+        failQuery = null;
+        throw new Error("D1_ERROR: the database is busy");
+      }
+      queries.push([query, params]);
+    },
+  });
   allow = { send: true, sendIp: true, upload: true };
   limited = { send: [], sendIp: [], upload: [] };
   env = {
@@ -231,6 +242,17 @@ const finish = (started: Started) =>
     body: JSON.stringify({ parts: [{ partNumber: 1, etag: "etag" }] }),
   });
 const cancel = (started: Started) => withToken(started, "", { method: "DELETE" });
+
+/** Gives R2's S3 settings, which signing an upload's parts needs. */
+function withR2() {
+  env = {
+    ...env,
+    R2_ACCOUNT_ID: "test",
+    R2_ACCESS_KEY_ID: "test",
+    R2_SECRET_ACCESS_KEY: "test",
+    R2_BUCKET_NAME: "hop",
+  };
+}
 
 const body = async (response: Response) => (await response.json()) as Record<string, unknown>;
 const pending = () => db.select().from(files).where(eq(files.status, "pending"));
@@ -698,6 +720,40 @@ describe("the sender's limits", () => {
     expect((await upload(toAlex.hopId, toAlex.pass)).status).toBe(201);
   });
 
+  it("keep idle uploads from coming back past the six under way", async () => {
+    withR2();
+    const toAlex = await pass("alex");
+    const idle: Started[] = [];
+    for (let i = 0; i < 6; i++) {
+      const response = await upload(toAlex.hopId, toAlex.pass);
+      expect(response.status).toBe(201);
+      idle.push((await response.json()) as Started);
+    }
+    // An hour without activity: no longer under way, so six more can start.
+    await db.update(files).set({ lastActivityAt: Date.now() - HOUR - MIN });
+    const toBea = await pass("bea");
+    const busy: Started[] = [];
+    for (let i = 0; i < 6; i++) {
+      const response = await upload(toBea.hopId, toBea.pass);
+      expect(response.status).toBe(201);
+      busy.push((await response.json()) as Started);
+    }
+    // While those are, the idle ones can't come back, to sign parts or finish.
+    const [first] = idle;
+    const [done] = busy;
+    if (!first || !done) throw new Error("no uploads");
+    const refused = await signParts(first);
+    expect(refused.status).toBe(429);
+    expect(await body(refused)).toMatchObject({ error: "too_many_uploads" });
+    expect(await body(await finish(first))).toMatchObject({ error: "too_many_uploads" });
+    // Once one of them stops, there's a place again.
+    expect((await cancel(done)).status).toBe(200);
+    expect((await signParts(first)).status).toBe(200);
+    expect(await body(await signParts(idle[1] as Started))).toMatchObject({
+      error: "too_many_uploads",
+    });
+  });
+
   it("allow so many uploads to one athlete a day, whoever else they send to", async () => {
     const { pass: p, hopId } = await pass("alex");
     await sent(SEND_PER_RECIPIENT_FILES_PER_DAY - 1, { to: "usr_a" });
@@ -752,6 +808,40 @@ describe("the sender's limits", () => {
     expect((await upload(hopId, p, { size: GiB + 1 })).status).toBe(201);
   });
 
+  it("give back a cancelled upload's bytes even when removing what it uploaded fails", async () => {
+    const { pass: p, hopId } = await pass("alex");
+    await sent(1, { to: "usr_a", size: SEND_PER_RECIPIENT_BYTES_PER_DAY - 2 * GiB });
+    const started = (await (await upload(hopId, p, { size: GiB })).json()) as Started;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(env.BUCKET, "delete").mockRejectedValueOnce(new Error("R2 is down"));
+    expect((await cancel(started)).status).toBe(500);
+    // It stopped all the same: a retry finds nothing to cancel, and its bytes are back.
+    expect((await cancel(started)).status).toBe(404);
+    expect(await logged()).toContainEqual(
+      expect.objectContaining({ fileId: started.fileId, size: 0 }),
+    );
+    expect((await upload(hopId, p, { size: GiB + 1 })).status).toBe(201);
+  });
+
+  it("keep counting the bytes of an upload a failed cancel didn't stop, until one does", async () => {
+    const { pass: p, hopId } = await pass("alex");
+    await sent(1, { to: "usr_a", size: SEND_PER_RECIPIENT_BYTES_PER_DAY - 2 * GiB });
+    const started = (await (await upload(hopId, p, { size: GiB })).json()) as Started;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // The write that stops it fails: it's still under way, so still counted.
+    failQuery = /^update "files" set "status" = case/;
+    expect((await cancel(started)).status).toBe(500);
+    expect(await logged()).toContainEqual(
+      expect.objectContaining({ fileId: started.fileId, size: GiB }),
+    );
+    expect(await body(await upload(hopId, p, { size: GiB + 1 }))).toMatchObject({
+      error: "send_limit_recipient",
+    });
+    // Cancelled again, it stops, and its bytes come back.
+    expect((await cancel(started)).status).toBe(200);
+    expect((await upload(hopId, p, { size: GiB + 1 })).status).toBe(201);
+  });
+
   it("still count a cancelled upload as one started, so it can't measure the athlete's room again and again", async () => {
     const { pass: p, hopId } = await pass("alex");
     await sent(SEND_PER_RECIPIENT_FILES_PER_DAY - 1, { to: "usr_a" });
@@ -779,13 +869,7 @@ describe("the sender's limits", () => {
   });
 
   it("can't be got round by keeping an upload going: it has a day to finish", async () => {
-    env = {
-      ...env,
-      R2_ACCOUNT_ID: "test",
-      R2_ACCESS_KEY_ID: "test",
-      R2_SECRET_ACCESS_KEY: "test",
-      R2_BUCKET_NAME: "hop",
-    };
+    withR2();
     const started = (await (await send("alex")).json()) as Started;
     expect((await signParts(started)).status).toBe(200);
     await db.update(files).set({ createdAt: Date.now() - PENDING_UPLOAD_MAX_MS - MIN });
@@ -898,12 +982,18 @@ describe("after sending", () => {
   it("the upload's token can't tell, once it's done with, whether the athlete kept the clip", async () => {
     const kept = (await (await send("alex")).json()) as Started;
     const deleted = (await (await send("alex")).json()) as Started;
+    const held = (await (await send("alex")).json()) as Started;
     // Just finished, a retried completion still succeeds.
     await db.update(files).set({ status: "complete", completedAt: Date.now() - MIN });
     expect(await body(await finish(kept))).toEqual({ ok: true });
 
     await db.update(files).set({ completedAt: Date.now() - HOUR - MIN });
     await db.delete(files).where(eq(files.id, deleted.fileId));
+    // Deleted after a report: out of sight while it's held, but still there.
+    await db
+      .update(files)
+      .set({ status: "held", heldUntil: Date.now() + DAY })
+      .where(eq(files.id, held.fileId));
     const answers = async (started: Started) =>
       Promise.all(
         [
@@ -916,6 +1006,7 @@ describe("after sending", () => {
     const fromKept = await answers(kept);
     expect(fromKept).toEqual(Array(4).fill([404, { error: "not_found" }]));
     expect(await answers(deleted)).toEqual(fromKept);
+    expect(await answers(held)).toEqual(fromKept);
   });
 
   it("the sender hears nothing more than the upload's own answers", async () => {
@@ -1096,13 +1187,17 @@ describe("the queries", () => {
 
   /**
    * The log is read through sends_sender_idx (the cleanup through
-   * sends_created_idx), and each of its uploads by its ID: never a scan.
+   * sends_created_idx) or one upload's entry by its ID, and each of its
+   * uploads by its ID: never a scan.
    */
   async function expectSmallReads() {
+    withR2();
     for (const to of ["usr_a", "usr_b", "usr_u"]) await sent(20, { to });
-    await send("alex");
+    const resumed = (await (await send("alex")).json()) as Started;
     const toBea = await pass("bea");
     await db.update(files).set({ lastActivityAt: 0 });
+    // An idle upload coming back reads the log too.
+    expect((await signParts(resumed)).status).toBe(200);
     // Refused at the limit, which then says which one.
     await sent(SEND_PER_RECIPIENT_FILES_PER_DAY, { to: "usr_b" });
     expect((await upload(toBea.hopId, toBea.pass)).status).toBe(429);
@@ -1118,7 +1213,9 @@ describe("the queries", () => {
       for (const step of plan) {
         expect(step, query).not.toMatch(/^SCAN (sends|uploading|files)\b/);
         if (/^SEARCH sends\b/.test(step)) {
-          expect(step, query).toMatch(/ USING (COVERING )?INDEX sends_(sender|created)_idx /);
+          expect(step, query).toMatch(
+            / USING ((COVERING )?INDEX sends_(sender|created)_idx |INDEX sqlite_autoindex_sends_1 \(file_id=\?\))/,
+          );
         }
         if (/^SEARCH uploading\b/.test(step)) {
           expect(step, query).toMatch(/ USING INDEX sqlite_autoindex_files_1 \(id=\?\)/);
