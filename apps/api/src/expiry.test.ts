@@ -10,9 +10,8 @@ import {
   expireClips,
   forgetOldNotices,
   goesAt,
-  HIGHLIGHTS_GRACE_MS,
-  HIGHLIGHTS_NOTICE_AFTER_MS,
   LAPSE_MARGIN_MS,
+  LAPSE_NOTICE_AFTER_MS,
   NOTICE_MS,
   RETENTION_MS,
   remindOfExpiry,
@@ -374,12 +373,13 @@ describe("the notice, a week ahead", () => {
     expect((await row(old))?.expiryNoticeBatch).toBeNull();
   });
 
-  it("waits a month after Hop+ ends, in case it renews late", async () => {
-    await plus("bea", NOW - 10 * DAY);
+  it("waits a week and a day after Hop+ ends, in case it renews late", async () => {
+    await plus("bea", NOW - 2 * DAY);
     await clip("bea", 200 * DAY);
-    await runAt(NOW, NOW + LAPSE_MARGIN_MS - 10 * DAY - MIN);
+    // In days, not the constant, so moving the notice moves this test too.
+    await runAt(NOW, NOW + 6 * DAY - MIN);
     expect(emails).toEqual([]);
-    await runAt(NOW + LAPSE_MARGIN_MS - 10 * DAY + MIN);
+    await runAt(NOW + 6 * DAY + MIN);
     expect(emails.map((email) => email.to)).toEqual([["bea@example.com"]]);
   });
 
@@ -693,7 +693,7 @@ describe("expiring", () => {
     expect((await row(old))?.status).toBe("deleting");
   });
 
-  it("keeps everything once they get Hop+, and starts over a month after it ends", async () => {
+  it("keeps everything once they get Hop+, and starts over a week and a day after it ends", async () => {
     const due = await clip("alex", 25 * DAY);
     await runAt(NOW);
     // Two days later they subscribe, for a month.
@@ -704,13 +704,14 @@ describe("expiring", () => {
     expect(await notices()).toEqual([]);
     expect(await expireClips(db, NOW + 10 * DAY)).toBe(0);
 
-    // It ends; a month later, a fresh notice and another week.
-    await runAt(ends + DAY, ends + LAPSE_MARGIN_MS - MIN);
+    // It ends; a week and a day later, a fresh notice and another week.
+    await runAt(ends + DAY, ends + LAPSE_NOTICE_AFTER_MS - MIN);
     expect(emails).toHaveLength(1);
-    const again = ends + LAPSE_MARGIN_MS + MIN;
+    const again = ends + LAPSE_NOTICE_AFTER_MS + MIN;
     await runAt(again);
     expect(emails).toHaveLength(2);
     const goes = goesAt(statedDay(again));
+    expect(goes - ends).toBeGreaterThan(LAPSE_MARGIN_MS);
     expect((await row(due))?.expiryGoesAt).toBe(goes);
     expect(await expireClips(db, goes - MIN)).toBe(0);
     expect(await expireClips(db, goes)).toBe(1);
@@ -749,12 +750,13 @@ describe("expiring", () => {
     expect(await expireClips(db, NOW)).toBe(0);
   });
 
-  it("waits out the month after Hop+, however its clips were noticed", async () => {
+  it("waits out the 15 days after Hop+, however its clips were noticed", async () => {
     const due = await clip("alex", 25 * DAY);
     await runAt(NOW);
     // Hop+ for a few minutes, between two runs: nothing cleared the notice.
     await plus("alex", NOW + DAY);
     expect(await expireClips(db, GOES)).toBe(0);
+    expect(await expireClips(db, NOW + DAY + LAPSE_MARGIN_MS - MIN)).toBe(0);
     expect(await expireClips(db, NOW + DAY + LAPSE_MARGIN_MS + MIN)).toBe(1);
     expect((await row(due))?.status).toBe("deleting");
   });
@@ -806,11 +808,24 @@ describe("expiring", () => {
   });
 });
 
-describe("Highlights, once Hop+ ends", () => {
+describe("once Hop+ ends", () => {
   /** Bea's Hop+ ended this long before NOW. */
   const ended = (ago: number) => plus("bea", NOW - ago);
+  /**
+   * Each kind of clip Hop+ kept, as Bea's: one of her Highlights (young, so
+   * only being kept counts), or an inbox clip past the free plan's 30 days.
+   * Each comes with the notice's subject.
+   */
+  const kinds = [
+    [
+      "Highlights",
+      async () => keep(await clip("bea", 2 * DAY)),
+      "1 clip leaves your Highlights on Monday 23 November",
+    ],
+    ["older clips", () => clip("bea", 60 * DAY), "1 clip leaves your inbox on Monday 23 November"],
+  ] as const;
 
-  it("stay while Hop+ lasts, however old", async () => {
+  it("Highlights stay while Hop+ lasts, however old", async () => {
     await plus("bea", NOW + 30 * DAY);
     const kept = await keep(await clip("bea", 400 * DAY));
     await runAt(NOW, NOW + 29 * DAY);
@@ -819,11 +834,10 @@ describe("Highlights, once Hop+ ends", () => {
     expect((await row(kept))?.status).toBe("complete");
   });
 
-  it("are noticed a week and a day after it ends, whatever their age, a week ahead", async () => {
-    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
+  it("Highlights are noticed a week and a day after it ends, whatever their age, a week ahead", async () => {
+    await ended(LAPSE_NOTICE_AFTER_MS + MIN);
     const kept = await keep(await clip("bea", 2 * DAY));
-    // Not Highlights: these wait out the month after Hop+, as before.
-    const old = await clip("bea", 60 * DAY);
+    // Neither kept nor 23 days old: it stays.
     const young = await clip("bea", 2 * DAY);
 
     await runAt(NOW - 2 * MIN);
@@ -834,24 +848,97 @@ describe("Highlights, once Hop+ ends", () => {
     expect(emails[0]?.text).toContain("Highlights stay for 15 days after Hop+ ends");
     expect(emails[0]?.text).toContain("get Hop+ again");
     expect(await row(kept)).toMatchObject({ expiryNoticeBatch: NOW, expiryGoesAt: GOES });
-    expect(await row(old)).toMatchObject({ expiryNoticeBatch: null });
     expect(await row(young)).toMatchObject({ expiryNoticeBatch: null });
   });
 
-  it("go once the day named has ended everywhere, at least 15 days after Hop+", async () => {
-    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
+  it("older clips are noticed then too, with the Highlights: one timeline for both", async () => {
+    await ended(LAPSE_NOTICE_AFTER_MS + MIN);
     const kept = await keep(await clip("bea", 2 * DAY));
+    const old = await clip("bea", 60 * DAY);
     const young = await clip("bea", 2 * DAY);
+
+    // Not a minute sooner for either kind.
+    await runAt(NOW - 2 * MIN);
+    expect(emails).toEqual([]);
     await runAt(NOW);
-    expect(GOES - (NOW - HIGHLIGHTS_NOTICE_AFTER_MS - MIN)).toBeGreaterThan(HIGHLIGHTS_GRACE_MS);
+    expect(emails.map((email) => email.subject)).toEqual([
+      "2 clips leave your Hop on Monday 23 November",
+    ]);
+    expect(emails[0]?.text).toContain("Hop keeps clips for 15 days after it ends");
+    expect(emails[0]?.text).toContain("2 clips go for good, 1 of them from your Highlights");
+    expect(await row(kept)).toMatchObject({ expiryNoticeBatch: NOW, expiryGoesAt: GOES });
+    expect(await row(old)).toMatchObject({ expiryNoticeBatch: NOW, expiryGoesAt: GOES });
+    expect(await row(young)).toMatchObject({ expiryNoticeBatch: null });
+
     expect(await expireClips(db, GOES - MIN)).toBe(0);
-    expect(await expireClips(db, GOES)).toBe(1);
-    expect((await row(kept))?.status).toBe("deleting");
+    expect(await expireClips(db, GOES)).toBe(2);
     expect((await row(young))?.status).toBe("complete");
   });
 
-  it("get the day-before reminder too", async () => {
-    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
+  for (const [kind, make, subject] of kinds) {
+    it(`${kind} go once the day named has ended everywhere, more than 15 days after Hop+`, async () => {
+      await ended(LAPSE_NOTICE_AFTER_MS + MIN);
+      const due = await make();
+      const young = await clip("bea", 2 * DAY);
+      await runAt(NOW);
+      expect(emails.map((email) => email.subject)).toEqual([subject]);
+      expect(GOES - (NOW - LAPSE_NOTICE_AFTER_MS - MIN)).toBeGreaterThan(LAPSE_MARGIN_MS);
+      expect(await expireClips(db, GOES - MIN)).toBe(0);
+      expect(await expireClips(db, GOES)).toBe(1);
+      expect((await row(due))?.status).toBe("deleting");
+      expect((await row(young))?.status).toBe("complete");
+    });
+
+    it(`${kind} wait out the 15 days after Hop+, however they were noticed`, async () => {
+      await ended(LAPSE_NOTICE_AFTER_MS + MIN);
+      const due = await make();
+      await runAt(NOW);
+      // Hop+ for a day, between two runs: nothing cleared the notice.
+      await plus("bea", NOW + DAY);
+      expect(await expireClips(db, GOES)).toBe(0);
+      expect(await expireClips(db, NOW + DAY + LAPSE_MARGIN_MS - MIN)).toBe(0);
+      expect(await expireClips(db, NOW + DAY + LAPSE_MARGIN_MS + MIN)).toBe(1);
+      expect((await row(due))?.status).toBe("deleting");
+    });
+
+    for (const [what, change] of [
+      ["refunded", { revokedAt: NOW - DAY }],
+      ["unpaid on Stripe, which ends it at the period's start", { expiresAt: NOW - 40 * DAY }],
+      ["moved to another account with the Apple ID", { userId: "alex" }],
+    ] as const) {
+      it(`${kind} count their 15 days from when Hop+ was last seen: ${what}`, async () => {
+        await plus("bea", NOW + 30 * DAY);
+        const due = await make();
+        // The last run to see Bea with Hop+ (of many), before it was…
+        const seen = NOW - LAPSE_NOTICE_AFTER_MS + HOUR;
+        await runAt(seen - 5 * DAY, seen - 30 * MIN, seen);
+        await db.update(subscriptions).set(change);
+        await runAt(NOW);
+        expect(emails).toEqual([]);
+        await runAt(NOW + HOUR);
+        expect(emails.map((email) => email.subject)).toEqual([subject]);
+        expect(GOES - seen).toBeGreaterThan(LAPSE_MARGIN_MS);
+        expect(await expireClips(db, GOES)).toBe(1);
+        expect((await row(due))?.status).toBe("deleting");
+      });
+    }
+
+    it(`${kind} go no sooner than 15 days after Hop+ was last seen, whatever their notice said`, async () => {
+      await ended(LAPSE_NOTICE_AFTER_MS + MIN);
+      const due = await make();
+      await runAt(NOW);
+      // Seen with Hop+ since, by a run that didn't clear the notice.
+      const seen = GOES - DAY;
+      await db.update(users).set({ plusSeenAt: seen }).where(eq(users.id, "bea"));
+      expect(await expireClips(db, GOES)).toBe(0);
+      expect(await expireClips(db, seen + LAPSE_MARGIN_MS - MIN)).toBe(0);
+      expect(await expireClips(db, seen + LAPSE_MARGIN_MS + MIN)).toBe(1);
+      expect((await row(due))?.status).toBe("deleting");
+    });
+  }
+
+  it("Highlights get the day-before reminder too", async () => {
+    await ended(LAPSE_NOTICE_AFTER_MS + MIN);
     await keep(await clip("bea", 2 * DAY));
     await keep(await clip("bea", 2 * DAY));
     await runAt(NOW, GOES - 2 * DAY + MIN);
@@ -861,7 +948,7 @@ describe("Highlights, once Hop+ ends", () => {
     ]);
   });
 
-  it("are noticed once: a later notice leaves them where they are", async () => {
+  it("Highlights are noticed once: a later notice leaves them where they are", async () => {
     await ended(LAPSE_MARGIN_MS + MIN);
     const kept = await keep(await clip("bea", 2 * DAY));
     // Due a notice half a day later: it gets the next day's.
@@ -875,7 +962,7 @@ describe("Highlights, once Hop+ ends", () => {
     expect(await row(later)).toMatchObject({ expiryNoticeBatch: NOW + DAY + MIN });
   });
 
-  it("share a notice with free clips leaving the same day, which says how many are which", async () => {
+  it("Highlights share a notice with free clips leaving the same day, which says how many are which", async () => {
     await ended(LAPSE_MARGIN_MS + MIN);
     await keep(await clip("bea", 2 * DAY));
     await clip("bea", 40 * DAY);
@@ -896,18 +983,22 @@ describe("Highlights, once Hop+ ends", () => {
     });
     const status = (await (await call("/me/plan")).json()) as PlanStatus;
     expect(status.expiring).toEqual({ clips: 3, on: "2026-11-23", at: GOES, highlights: 1 });
+    // The apps' "Highlights stay for N days" is the same rule, from the same number.
+    expect((status.highlights?.graceDays ?? 0) * DAY).toBe(LAPSE_MARGIN_MS);
   });
 
   it("never go without a notice that reached the athlete", async () => {
     await plus("cleo", NOW - 100 * DAY);
     const kept = await keep(await clip("cleo", 50 * DAY));
+    const old = await clip("cleo", 50 * DAY);
     await runAt(NOW);
     expect(await expireClips(db, NOW + 100 * DAY)).toBe(0);
     expect((await row(kept))?.status).toBe("complete");
+    expect((await row(old))?.status).toBe("complete");
   });
 
-  it("are kept again when Hop+ comes back", async () => {
-    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
+  it("Highlights are kept again when Hop+ comes back", async () => {
+    await ended(LAPSE_NOTICE_AFTER_MS + MIN);
     const kept = await keep(await clip("bea", 2 * DAY));
     await runAt(NOW);
     await plus("bea", NOW + 60 * DAY);
@@ -916,58 +1007,83 @@ describe("Highlights, once Hop+ ends", () => {
     expect(await expireClips(db, GOES)).toBe(0);
   });
 
-  it("wait out the 15 days after Hop+, however they were noticed", async () => {
-    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
-    const kept = await keep(await clip("bea", 2 * DAY));
-    await runAt(NOW);
-    // Hop+ for a day, between two runs: nothing cleared the notice.
-    await plus("bea", NOW + DAY);
-    expect(await expireClips(db, GOES)).toBe(0);
-    expect(await expireClips(db, NOW + DAY + HIGHLIGHTS_GRACE_MS - MIN)).toBe(0);
-    expect(await expireClips(db, NOW + DAY + HIGHLIGHTS_GRACE_MS + MIN)).toBe(1);
-    expect((await row(kept))?.status).toBe("deleting");
+  it("is 15 days for everything: a notice 8 days after it ends, a week ahead", () => {
+    expect(LAPSE_MARGIN_MS).toBe(15 * DAY);
+    expect(LAPSE_NOTICE_AFTER_MS + NOTICE_MS).toBe(LAPSE_MARGIN_MS);
   });
+});
 
-  for (const [what, change] of [
-    ["refunded", { revokedAt: NOW - DAY }],
-    ["unpaid on Stripe, which ends it at the period's start", { expiresAt: NOW - 40 * DAY }],
-    ["moved to another account with the Apple ID", { userId: "alex" }],
-  ] as const) {
-    it(`count their 15 days from when Hop+ was last seen: ${what}`, async () => {
-      await plus("bea", NOW + 30 * DAY);
-      const kept = await keep(await clip("bea", 2 * DAY));
-      // The last run to see Bea with Hop+ (of many), before it was…
-      const seen = NOW - HIGHLIGHTS_NOTICE_AFTER_MS + HOUR;
-      await runAt(seen - 5 * DAY, seen - 30 * MIN, seen);
-      await db.update(subscriptions).set(change);
+describe("as one rule replaces the month's margin", () => {
+  // Until now, older clips waited out 30 days after Hop+ before any notice.
+  // Athletes whose Hop+ ended 8 to 30 days ago have older clips that are
+  // past both the free plan's 30 days and the new 15, with no notice yet.
+  for (const ago of [9, 20, 29]) {
+    it(`gives a full week's notice first when Hop+ ended ${ago} days ago`, async () => {
+      await plus("bea", NOW - ago * DAY);
+      const old = await clip("bea", 60 * DAY);
+      const older = await clip("bea", 200 * DAY);
+      // Nothing goes on the strength of the lapse alone.
+      expect(await expireClips(db, NOW)).toBe(0);
+
       await runAt(NOW);
-      expect(emails).toEqual([]);
-      await runAt(NOW + HOUR);
       expect(emails.map((email) => email.subject)).toEqual([
-        "1 clip leaves your Highlights on Monday 23 November",
+        "2 clips leave your inbox on Monday 23 November",
       ]);
-      expect(GOES - seen).toBeGreaterThan(HIGHLIGHTS_GRACE_MS);
-      expect(await expireClips(db, GOES)).toBe(1);
-      expect((await row(kept))?.status).toBe("deleting");
+      expect(await row(old)).toMatchObject({ expiryNoticeBatch: NOW, expiryGoesAt: GOES });
+      expect(await row(older)).toMatchObject({ expiryNoticeBatch: NOW, expiryGoesAt: GOES });
+      // The week counts from the notice that reached her, not from Hop+.
+      expect(GOES - NOW).toBeGreaterThan(NOTICE_MS);
+      for (const at of [NOW + HOUR, NOW + DAY, GOES - DAY, GOES - MIN]) {
+        expect(await expireClips(db, at)).toBe(0);
+      }
+      await runAt(GOES - 2 * DAY + MIN);
+      expect(emails.at(-1)?.subject).toBe(
+        "Last call: 2 clips leave your inbox on Monday 23 November",
+      );
+      expect(await expireClips(db, GOES)).toBe(2);
     });
   }
 
-  it("go no sooner than 15 days after Hop+ was last seen, whatever their notice said", async () => {
-    await ended(HIGHLIGHTS_NOTICE_AFTER_MS + MIN);
+  it("leaves Highlights already noticed on their day, and gives older clips a week of their own", async () => {
+    // Hop+ ended 12 days ago. The Highlights' own notice reached Bea 4 days
+    // ago, 8 days after it ended; her older clips have none.
+    await plus("bea", NOW - 12 * DAY);
     const kept = await keep(await clip("bea", 2 * DAY));
-    await runAt(NOW);
-    // Seen with Hop+ since, by a run that didn't clear the notice.
-    const seen = GOES - DAY;
-    await db.update(users).set({ plusSeenAt: seen }).where(eq(users.id, "bea"));
-    expect(await expireClips(db, GOES)).toBe(0);
-    expect(await expireClips(db, seen + HIGHLIGHTS_GRACE_MS - MIN)).toBe(0);
-    expect(await expireClips(db, seen + HIGHLIGHTS_GRACE_MS + MIN)).toBe(1);
-    expect((await row(kept))?.status).toBe("deleting");
-  });
+    const old = await clip("bea", 60 * DAY);
+    const batch = NOW - 4 * DAY;
+    const keptGoes = goesAt(statedDay(batch));
+    await db.insert(expiryNotices).values({
+      userId: "bea",
+      batch,
+      clips: 1,
+      highlights: 1,
+      goesAt: keptGoes,
+      attempts: 1,
+      nextAttemptAt: batch,
+      givenAt: batch,
+      emailId: "email_earlier",
+    });
+    await db
+      .update(files)
+      .set({ expiryNoticeBatch: batch, expiryGoesAt: keptGoes })
+      .where(eq(files.id, kept));
 
-  it("are a week from their notice: 15 days after Hop+", () => {
-    expect(HIGHLIGHTS_GRACE_MS).toBe(15 * DAY);
-    expect(HIGHLIGHTS_NOTICE_AFTER_MS + NOTICE_MS).toBe(HIGHLIGHTS_GRACE_MS);
+    await runAt(NOW);
+    expect(emails.map((email) => email.subject)).toEqual([
+      "1 clip leaves your inbox on Monday 23 November",
+    ]);
+    expect(await row(kept)).toMatchObject({ expiryNoticeBatch: batch, expiryGoesAt: keptGoes });
+    expect(await row(old)).toMatchObject({ expiryNoticeBatch: NOW, expiryGoesAt: GOES });
+
+    // The Highlight goes on the day its own notice named, the older clip a
+    // week after the notice that just reached her.
+    expect(keptGoes - batch).toBeGreaterThan(NOTICE_MS);
+    expect(await expireClips(db, keptGoes)).toBe(1);
+    expect((await row(kept))?.status).toBe("deleting");
+    expect(await expireClips(db, GOES - MIN)).toBe(0);
+    expect((await row(old))?.status).toBe("complete");
+    expect(await expireClips(db, GOES)).toBe(1);
+    expect((await row(old))?.status).toBe("deleting");
   });
 });
 

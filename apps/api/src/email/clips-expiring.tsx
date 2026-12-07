@@ -1,5 +1,5 @@
 /** @jsxImportSource hono/jsx */
-import { HIGHLIGHTS_GRACE_DAYS } from "@hop/shared";
+import { PLUS_LAPSE_DAYS } from "@hop/shared";
 import { Button, EmailDocument, renderEmail, Text, Title } from "./layout";
 import type { RenderedEmail } from "./send";
 
@@ -62,7 +62,7 @@ function explain({ clips, highlights = 0, day }: Omit<ClipsExpiringInput, "appUr
       keep: `To keep ${them}, save ${them} to your phone or computer from your inbox, or get Hop+ in the Hop app, which keeps every clip for good.`,
     };
   }
-  const grace = `Highlights stay for ${HIGHLIGHTS_GRACE_DAYS} days after Hop+ ends.`;
+  const grace = `Highlights stay for ${PLUS_LAPSE_DAYS} days after Hop+ ends.`;
   if (highlights >= clips) {
     return {
       why: `Your Hop+ has ended, and ${grace} At the end of ${expiryDay(day)}, ${count} ${go} for good.`,
@@ -70,8 +70,9 @@ function explain({ clips, highlights = 0, day }: Omit<ClipsExpiringInput, "appUr
     };
   }
   const ofThem = highlights === 1 ? "1 of them" : `${highlights.toLocaleString("en-GB")} of them`;
+  // The same days for both kinds of clip: one rule once Hop+ ends.
   return {
-    why: `On the free plan, Hop keeps clips for 30 days, and ${grace} At the end of ${expiryDay(day)}, ${count} go for good, ${ofThem} from your Highlights.`,
+    why: `Your Hop+ has ended. Hop keeps clips for ${PLUS_LAPSE_DAYS} days after it ends, then Highlights go, and so do clips older than the free plan’s 30 days. At the end of ${expiryDay(day)}, ${count} go for good, ${ofThem} from your Highlights.`,
     keep: `To keep them, get Hop+ again, which keeps every clip for good, or save them to your phone or computer.`,
   };
 }

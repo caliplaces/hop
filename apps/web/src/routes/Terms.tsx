@@ -1,8 +1,8 @@
-import { PLANS } from "@hop/shared";
+import { PLANS, PLUS_LAPSE_DAYS } from "@hop/shared";
 import { CONTACT, Contact, LegalPage, List, OPERATOR, Section } from "../components/LegalPage";
 import { formatBytes } from "../lib/format";
 
-const UPDATED = "17 November 2026";
+const UPDATED = "7 December 2026";
 
 /**
  * onmyhop.com/terms: the agreement for using Hop and paying for Hop+.
@@ -82,9 +82,10 @@ export function Terms() {
           </li>
         </List>
         <p>
-          If Hop+ ends, nothing is removed for 30 days. After that the free plan applies again:
-          older clips go, after the same email a week ahead, and while you use more than the free
-          plan’s storage, new clips can’t be added.
+          If Hop+ ends, nothing is removed for {PLUS_LAPSE_DAYS} days. After that the free plan
+          applies again: older clips go, and so do clips you kept in Highlights, after the same
+          email a week ahead, and while you use more than the free plan’s storage, new clips can’t
+          be added.
         </p>
       </Section>
 

@@ -1,4 +1,4 @@
-import type { InboxFile } from "@hop/shared";
+import { type InboxFile, PLUS_LAPSE_DAYS } from "@hop/shared";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft, Download } from "lucide-react";
@@ -132,7 +132,7 @@ function HighlightsPage({ me }: { me: AthleteMe }) {
       {free && clips > 0 && plan.data && (
         <div className="mt-6 lg:w-1/2">
           <HighlightsNudge
-            graceDays={plan.data.highlights?.graceDays ?? 15}
+            graceDays={plan.data.highlights?.graceDays ?? PLUS_LAPSE_DAYS}
             expiring={plan.data.expiring}
             onGetPlus={getPlus}
           />

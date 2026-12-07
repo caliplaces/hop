@@ -353,8 +353,9 @@ export type PlanStatus = {
   expiring: { clips: number; on: string; at: number; highlights?: number } | null;
   /**
    * The athlete's Highlights: how many clips, and how many days they're kept
-   * after Hop+ ends. Without Hop+ they can't be changed, only looked at,
-   * saved and deleted. Servers from before Highlights leave it out.
+   * after Hop+ ends (PLUS_LAPSE_DAYS, as is every clip Hop+ kept). Without
+   * Hop+ they can't be changed, only looked at, saved and deleted. Servers
+   * from before Highlights leave it out.
    */
   highlights?: { clips: number; graceDays: number };
 };
