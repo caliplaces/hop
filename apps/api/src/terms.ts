@@ -178,10 +178,12 @@ async function sendOne(
     .returning()
     .get();
   if (!claimed) return "skipped";
+  // Read again with the same checks as the claim: a sign-in in between can
+  // change the address, and an unverified one isn't emailed.
   const user = await db
     .select({ email: users.email })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), emailableSql(users.id)))
     .get();
   if (!user?.email) return "skipped";
 

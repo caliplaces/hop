@@ -380,6 +380,28 @@ describe("an email that doesn't get through", () => {
     await run(NOW + HOUR);
     expect(to()).toEqual(["bea@example.com"]);
   });
+
+  it("isn't sent to an unverified address a sign-in put in since it was claimed", async () => {
+    await plus(await athlete("alex"), NOW + 20 * DAY);
+    // Alex signs in with a new address, not verified yet, just after the claim.
+    env = {
+      ...env,
+      DB: afterStatement(env.DB, /^insert into "terms_notices"/, async () => {
+        await db
+          .update(users)
+          .set({ email: "alex@new.example.com", emailVerified: false })
+          .where(eq(users.id, "alex"));
+      }),
+    };
+    await run();
+    expect(to()).toEqual([]);
+    expect(await notice("alex")).toMatchObject({ sentAt: null });
+    // Not counted as told: once the new address is verified, a later run
+    // reaches it.
+    await db.update(users).set({ emailVerified: true }).where(eq(users.id, "alex"));
+    await run(NOW + HOUR);
+    expect(to()).toEqual(["alex@new.example.com"]);
+  });
 });
 
 describe("the deadline, 30 days before the change", () => {
