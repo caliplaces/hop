@@ -1,4 +1,9 @@
-import { PLANS, PLUS_LAPSE_DAYS } from "@hop/shared";
+import {
+  PLANS,
+  PLUS_LAPSE_CHANGE_DATE,
+  PLUS_LAPSE_DAYS,
+  PLUS_LAPSE_DAYS_BEFORE_CHANGE,
+} from "@hop/shared";
 import { CONTACT, Contact, LegalPage, List, OPERATOR, Section } from "../components/LegalPage";
 import { formatBytes } from "../lib/format";
 
@@ -81,11 +86,17 @@ export function Terms() {
             long as you have it.
           </li>
         </List>
+        {/*
+          Hop+ that ended before the change keeps the days these terms gave it
+          then (PLUS_LAPSE_DAYS_BEFORE_CHANGE). From 14 February 2027 that
+          sentence no longer applies to anyone: drop it then, with the lawyer.
+        */}
         <p>
-          If Hop+ ends, nothing is removed for {PLUS_LAPSE_DAYS} days. After that the free plan
-          applies again: older clips go, and so do clips you kept in Highlights, after the same
-          email a week ahead, and while you use more than the free plan’s storage, new clips can’t
-          be added.
+          If Hop+ ends on or after {PLUS_LAPSE_CHANGE_DATE}, nothing is removed for{" "}
+          {PLUS_LAPSE_DAYS} days. If it ended before then, nothing is removed for{" "}
+          {PLUS_LAPSE_DAYS_BEFORE_CHANGE} days. After that the free plan applies again: older clips
+          go, and so do clips you kept in Highlights, after the same email a week ahead, and while
+          you use more than the free plan’s storage, new clips can’t be added.
         </p>
       </Section>
 
