@@ -10,6 +10,7 @@ import { launchEmail } from "../email/launch";
 import { newClipsEmail } from "../email/new-clips";
 import { reportsEmail } from "../email/report";
 import type { RenderedEmail } from "../email/send";
+import { plusLapseChangeEmail } from "../email/terms-change";
 import { welcomeEmail } from "../email/welcome";
 import type { AppEnv } from "../env";
 import { statedDay } from "../expiry";
@@ -94,6 +95,7 @@ const EMAIL_PREVIEWS: Record<string, (appUrl: string, query: Query) => Promise<R
       when: query("when") === "reminder" ? "reminder" : "notice",
     }),
   launch: (appUrl) => launchEmail({ appUrl, appStoreUrl: APP_STORE_URL }),
+  "terms-change": (appUrl) => plusLapseChangeEmail({ appUrl }),
   "new-clips": (appUrl, query) => {
     const hops = [
       { id: "hop_1", slug: "street-kings-prague", title: "Street Kings Prague" },

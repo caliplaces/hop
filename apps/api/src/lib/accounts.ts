@@ -26,6 +26,7 @@ import {
   sends,
   sessions,
   subscriptions,
+  termsNotices,
   users,
   waitlist,
 } from "../db/schema";
@@ -167,6 +168,7 @@ export function erasure(db: Db, owned: Owned, now: number) {
     db.delete(liveActivities).where(owned(liveActivities.userId)),
     db.delete(devices).where(owned(devices.userId)),
     db.delete(expiryNotices).where(owned(expiryNotices.userId)),
+    db.delete(termsNotices).where(owned(termsNotices.userId)),
     db.delete(subscriptions).where(owned(subscriptions.userId)),
     db
       .update(hops)

@@ -585,3 +585,29 @@ export const expiryNotices = sqliteTable(
 );
 
 export type ExpiryNoticeRow = typeof expiryNotices.$inferSelect;
+
+/**
+ * Emails about a change to Hop's terms (src/terms.ts), one row per athlete
+ * and change: claimed before its email goes, so each athlete gets it once.
+ */
+export const termsNotices = sqliteTable(
+  "terms_notices",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Which change, such as "2027-01-15-plus-lapse". */
+    version: text("version").notNull(),
+    /** How many times the email was tried. */
+    attempts: integer("attempts").notNull().default(0),
+    /** The first try. None is made 23 hours on, so Resend still knows its key. */
+    firstAttemptAt: integer("first_attempt_at").notNull(),
+    /** When it may be tried again; a run trying it holds it until then. */
+    nextAttemptAt: integer("next_attempt_at").notNull(),
+    /** Resend took the email: it's never tried again. */
+    sentAt: integer("sent_at"),
+    /** Resend's ID for it. */
+    emailId: text("email_id"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.version] })],
+);
