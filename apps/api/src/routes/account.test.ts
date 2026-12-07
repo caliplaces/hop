@@ -135,6 +135,7 @@ beforeEach(async () => {
       avatarKey: AVATAR,
       appAccountToken: "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
       profileReviewedAt: now,
+      plusSeenAt: now,
       createdAt: now,
       updatedAt: now,
     },
@@ -225,6 +226,7 @@ describe("deleting an account", () => {
       emailNewClips: false,
       pushNewClips: false,
       profileReviewedAt: null,
+      plusSeenAt: null,
       // Kept, so nobody else can take the link.
       handle: "alex",
     });

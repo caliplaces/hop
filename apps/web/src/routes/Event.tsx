@@ -7,6 +7,7 @@ import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import type { AthleteMe } from "../features/account/AccountDialog";
 import { RequireAthlete } from "../features/account/RequireAthlete";
+import { useHighlights } from "../features/highlights/useHighlights";
 import { DownloadSheet } from "../features/inbox/DownloadSheet";
 import { eventSummary } from "../features/inbox/EventCard";
 import { FileGrid, FileGridSkeleton } from "../features/inbox/FileGrid";
@@ -34,6 +35,7 @@ function EventPage({ me }: { me: AthleteMe }) {
     [filesQuery.data],
   );
   const actions = useInboxActions(me.handle);
+  const highlights = useHighlights();
 
   const toggle = useCallback(
     (id: string) =>
@@ -174,11 +176,17 @@ function EventPage({ me }: { me: AthleteMe }) {
           total={files.length}
           onSelectAll={() => setSelected(new Set(files.map((f) => f.id)))}
           onClear={() => setSelected(new Set())}
-          busy={actions.downloading || actions.removing}
+          busy={actions.downloading || actions.removing || highlights.busy}
           onCancel={stopSelecting}
           onDownload={downloadSelected}
           onDelete={async () => {
             if (await actions.remove([...selected])) stopSelecting();
+          }}
+          highlights={{
+            action: "keep",
+            onClick: async () => {
+              if (await highlights.change([...selected], true)) stopSelecting();
+            },
           }}
         />
       )}
@@ -195,8 +203,11 @@ function EventPage({ me }: { me: AthleteMe }) {
           onBlocked={moveOnFrom}
           onPrev={prev ? () => setViewingId(prev.id) : undefined}
           onNext={next ? () => setViewingId(next.id) : undefined}
+          onKeep={(file) => highlights.change([file.id], !file.kept)}
+          keeping={highlights.busy}
         />
       )}
+      {highlights.offer}
       <DownloadSheet files={actions.sheetFiles} onClose={actions.closeSheet} />
     </>
   );

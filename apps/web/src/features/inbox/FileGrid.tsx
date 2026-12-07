@@ -22,6 +22,7 @@ export function FileGrid({
   onOpen,
   onToggle,
   footer,
+  showKept = true,
 }: {
   files: InboxFile[];
   selecting: boolean;
@@ -29,6 +30,8 @@ export function FileGrid({
   onOpen: (file: InboxFile) => void;
   onToggle: (id: string) => void;
   footer?: ReactNode;
+  /** Marks clips in Highlights (the default). */
+  showKept?: boolean;
 }) {
   return (
     <>
@@ -41,6 +44,7 @@ export function FileGrid({
             selected={selected.has(file.id)}
             onOpen={onOpen}
             onToggle={onToggle}
+            showKept={showKept}
           />
         ))}
       </ul>

@@ -1,6 +1,7 @@
 package com.onmyhop.app
 
 import com.onmyhop.app.feature.inbox.ClipTransfers
+import com.onmyhop.app.feature.inbox.commonType
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -22,5 +23,14 @@ class ClipTransfersTest {
         assertEquals("round 2.heic", ClipTransfers.safeFileName("round 2", "image/heic"))
         assertEquals("clip.bin", ClipTransfers.safeFileName("clip.bin", "application/octet-stream"))
         assertEquals(104, ClipTransfers.safeFileName("x".repeat(300), "video/mp4").length)
+    }
+
+    /** Several clips go to the share sheet as one type: theirs if they share it, else their family, else any. */
+    @Test
+    fun sharesClipsAsOneType() {
+        assertEquals("video/mp4", commonType(listOf("video/mp4", "video/mp4")))
+        assertEquals("video/*", commonType(listOf("video/mp4", "video/quicktime")))
+        assertEquals("*/*", commonType(listOf("video/mp4", "image/jpeg")))
+        assertEquals("*/*", commonType(listOf("video/mp4", null)))
     }
 }

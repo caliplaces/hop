@@ -61,6 +61,19 @@ export const users = sqliteTable(
     /** When they confirmed their public profile, so the app asks only once. */
     profileReviewedAt: integer("profile_reviewed_at"),
     /**
+     * When the API last saw them with Hop+ (refreshed hourly by the expiry
+     * run, and whenever they keep a clip): the clock the lapse after Hop+
+     * runs on, for Highlights and older clips alike, which a refund or a
+     * subscription moving to another account can't take back. See
+     * lib/plans.ts, plusGoneSinceSql.
+     */
+    plusSeenAt: integer("plus_seen_at"),
+    /**
+     * When Hop's team stopped this account sending clips from the app
+     * (routes/admin.ts); null while it may. See routes/send.ts.
+     */
+    sendSuspendedAt: integer("send_suspended_at"),
+    /**
      * When they deleted their account. The row stays as a tombstone with
      * nothing personal left, keeping only the handle, so nobody else can claim
      * it and receive clips sent to their old link. See lib/accounts.ts.
@@ -184,6 +197,12 @@ export const files = sqliteTable(
      */
     expiryNoticeBatch: integer("expiry_notice_batch"),
     expiryGoesAt: integer("expiry_goes_at"),
+    /**
+     * When the athlete put the clip in their Highlights, a Hop+ feature;
+     * null when it isn't in them. Highlights outlast Hop+ by a while, then
+     * go like expiring free clips (see src/expiry.ts).
+     */
+    keptAt: integer("kept_at"),
   },
   (t) => [
     index("files_owner_status_activity_idx").on(t.ownerId, t.status, t.lastActivityAt),
@@ -214,6 +233,8 @@ export const files = sqliteTable(
       .where(sql`${t.expiryNoticeBatch} is not null`),
     // Clips that may go, by when.
     index("files_goes_idx").on(t.expiryGoesAt).where(sql`${t.expiryGoesAt} is not null`),
+    // An athlete's Highlights, newest first.
+    index("files_kept_idx").on(t.ownerId, t.createdAt).where(sql`${t.keptAt} is not null`),
   ],
 );
 
@@ -352,6 +373,35 @@ export const undeliveredEmails = sqliteTable("undelivered_emails", {
   emailId: text("email_id").primaryKey(),
   createdAt: integer("created_at").notNull(),
 });
+
+/**
+ * Uploads started from the apps' send pass (routes/send.ts), one row each:
+ * what the sender's limits count. A log of its own, not the clips, so the
+ * athlete deleting or blocking clips gives the sender nothing back and tells
+ * them nothing. Only cancelling an upload before it finished takes its row
+ * away. Kept a little over a day (cron.ts).
+ */
+export const sends = sqliteTable(
+  "sends",
+  {
+    /** The upload. Not a foreign key: the row outlives the clip. */
+    fileId: text("file_id").primaryKey(),
+    senderId: text("sender_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Who it was sent to. */
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Its declared size, which completing the upload holds it to. */
+    size: integer("size").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("sends_sender_idx").on(t.senderId, t.createdAt),
+    index("sends_created_idx").on(t.createdAt),
+  ],
+);
 
 export type UserRow = typeof users.$inferSelect;
 export type HopRow = typeof hops.$inferSelect;
@@ -498,6 +548,8 @@ export const expiryNotices = sqliteTable(
     batch: integer("batch").notNull(),
     /** How many clips it names, fixed at the claim so a retry says the same. */
     clips: integer("clips").notNull(),
+    /** How many of those are Highlights, fixed at the claim too. */
+    highlights: integer("highlights").notNull().default(0),
     /** When they go: after the day it names has ended in every time zone. */
     goesAt: integer("goes_at").notNull(),
     attempts: integer("attempts").notNull().default(0),
@@ -533,3 +585,29 @@ export const expiryNotices = sqliteTable(
 );
 
 export type ExpiryNoticeRow = typeof expiryNotices.$inferSelect;
+
+/**
+ * Emails about a change to Hop's terms (src/terms.ts), one row per athlete
+ * and change: claimed before its email goes, so each athlete gets it once.
+ */
+export const termsNotices = sqliteTable(
+  "terms_notices",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Which change, such as "2027-01-15-plus-lapse". */
+    version: text("version").notNull(),
+    /** How many times the email was tried. */
+    attempts: integer("attempts").notNull().default(0),
+    /** The first try. None is made 23 hours on, so Resend still knows its key. */
+    firstAttemptAt: integer("first_attempt_at").notNull(),
+    /** When it may be tried again; a run trying it holds it until then. */
+    nextAttemptAt: integer("next_attempt_at").notNull(),
+    /** Resend took the email: it's never tried again. */
+    sentAt: integer("sent_at"),
+    /** Resend's ID for it. */
+    emailId: text("email_id"),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.version] })],
+);

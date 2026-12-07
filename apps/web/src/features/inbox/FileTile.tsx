@@ -1,5 +1,5 @@
 import type { InboxFile } from "@hop/shared";
-import { Check, Film, ImageIcon, Play } from "lucide-react";
+import { Check, Film, ImageIcon, Play, Star } from "lucide-react";
 import { memo, useState } from "react";
 import { cx } from "../../components/ui/cx";
 import { ContributorLabel } from "./ContributorLabel";
@@ -32,6 +32,8 @@ type Props = {
   selected: boolean;
   onOpen: (file: InboxFile) => void;
   onToggle: (id: string) => void;
+  /** Marks clips in Highlights; not on Highlights' own page, where they all are. */
+  showKept: boolean;
 };
 
 /** Memoised: the grid can hold hundreds of tiles and re-renders on every selection change. */
@@ -41,6 +43,7 @@ export const FileTile = memo(function FileTile({
   selected,
   onOpen,
   onToggle,
+  showKept,
 }: Props) {
   const isVideo = file.mime.startsWith("video/");
   return (
@@ -49,7 +52,7 @@ export const FileTile = memo(function FileTile({
         type="button"
         onClick={() => (selecting ? onToggle(file.id) : onOpen(file))}
         aria-pressed={selecting ? selected : undefined}
-        aria-label={`${isVideo ? "Video" : "Photo"} ${file.name} from ${file.contributorName ?? "unknown"}`}
+        aria-label={`${isVideo ? "Video" : "Photo"} ${file.name} from ${file.contributorName ?? "unknown"}${file.kept ? ", in Highlights" : ""}`}
         className={cx(
           "group relative block aspect-[4/5] w-full overflow-hidden rounded-2xl bg-surface-2 transition active:scale-[0.98] sm:rounded-3xl",
           // Inset so the ring never bleeds into the page gutter.
@@ -65,6 +68,11 @@ export const FileTile = memo(function FileTile({
         <span className="absolute inset-x-0 bottom-0 flex bg-linear-to-t from-black/80 via-black/40 to-transparent px-2.5 pt-10 pb-2 text-left text-xs font-semibold text-white sm:text-[13px]">
           <ContributorLabel file={file} />
         </span>
+        {showKept && file.kept && !selecting && (
+          <span className="absolute top-2 right-2 grid size-6 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm">
+            <Star className="size-3.5 fill-current" />
+          </span>
+        )}
         {selecting && (
           <span
             className={cx(

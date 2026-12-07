@@ -23,13 +23,16 @@ import { billingRoutes } from "./routes/billing";
 import { devRoutes } from "./routes/dev";
 import { deviceRoutes } from "./routes/devices";
 import { emailRoutes } from "./routes/email";
+import { highlightsRoutes } from "./routes/highlights";
 import { liveActivityRoutes } from "./routes/live";
 import { meRoutes } from "./routes/me";
 import { publicRoutes } from "./routes/public";
 import { reportRoutes } from "./routes/reports";
+import { sendRoutes } from "./routes/send";
 import { stripeRoutes } from "./routes/stripe";
 import { uploadRoutes } from "./routes/uploads";
 import { waitlistRoutes } from "./routes/waitlist";
+import { announceTermsChange } from "./terms";
 
 /** Keep in sync with "triggers" in wrangler.jsonc; every other schedule runs the digest. */
 const CLEANUP_CRON = "17 * * * *";
@@ -59,7 +62,9 @@ app.route("/auth", authRoutes);
 app.route("/email", emailRoutes);
 app.route("/", publicRoutes);
 app.route("/", meRoutes);
+app.route("/", highlightsRoutes);
 app.route("/", uploadRoutes);
+app.route("/", sendRoutes);
 app.route("/", reportRoutes);
 app.route("/", deviceRoutes);
 app.route("/", liveActivityRoutes);
@@ -93,6 +98,7 @@ export async function sendEmails(env: Env): Promise<void> {
     launch: announceLaunch(env),
     reports: announceReports(env),
     expiry: remindOfExpiry(env),
+    terms: announceTermsChange(env),
   };
   const results = await Promise.allSettled(Object.values(jobs));
   const failed = Object.keys(jobs).filter((_, i) => results[i]?.status === "rejected");

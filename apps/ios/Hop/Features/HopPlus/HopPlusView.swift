@@ -197,6 +197,14 @@ struct HopPlusHeader: View {
                     .padding(.horizontal, 12)
             }
 
+            if status.plan == .free, (status.highlights?.clips ?? 0) > 0, (status.expiring?.highlights ?? 0) == 0 {
+                // Their Hop+ ended, and Highlights are waiting.
+                Text("\(Image(systemName: "star.fill")) Get Hop+ again to keep your Highlights, and add more.")
+                    .font(.footnote.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+
             if status.plan == .free, status.storage.usedBytes > 0 {
                 Text("You’re using \(status.storage.usedBytes.storageText) of \(status.storage.limitBytes.storageText).")
                     .font(.footnote)
@@ -280,6 +288,20 @@ struct PlanComparison: View {
                 free: retention(plans.free.retentionDays),
                 plus: retention(plans.plus.retentionDays)
             )
+            GridRow {
+                Label("Highlights", systemImage: "star")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "minus")
+                    .foregroundStyle(Theme.muted)
+                    .frame(minWidth: 64)
+                    .accessibilityLabel("Not with Free")
+                Image(systemName: "checkmark")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(color.color)
+                    .frame(minWidth: 64)
+                    .accessibilityLabel("With Hop+")
+            }
         }
         .padding(18)
         .glassEffect(.regular, in: .rect(cornerRadius: 26))

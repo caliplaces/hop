@@ -23,8 +23,10 @@ import {
   hops,
   liveActivities,
   reports,
+  sends,
   sessions,
   subscriptions,
+  termsNotices,
   users,
   waitlist,
 } from "../db/schema";
@@ -112,6 +114,7 @@ export function erasure(db: Db, owned: Owned, now: number) {
         emailNewClips: false,
         pushNewClips: false,
         profileReviewedAt: null,
+        plusSeenAt: null,
         updatedAt: now,
       })
       .where(
@@ -127,6 +130,7 @@ export function erasure(db: Db, owned: Owned, now: number) {
             isNotNull(users.appAccountToken),
             isNotNull(users.stripeCustomerId),
             isNotNull(users.profileReviewedAt),
+            isNotNull(users.plusSeenAt),
             eq(users.emailNewClips, true),
             eq(users.pushNewClips, true),
           ),
@@ -157,10 +161,14 @@ export function erasure(db: Db, owned: Owned, now: number) {
       .update(reports)
       .set({ contributorName: keepHandle(reports.contributorName) })
       .where(and(owned(reports.subjectUserId), ne(reports.kind, "profile"))),
+    // Their log of clips sent from the app, which only their limits read.
+    // Others' logs of what they sent them go within a day (cron.ts).
+    db.delete(sends).where(owned(sends.senderId)),
     db.delete(sessions).where(owned(sessions.userId)),
     db.delete(liveActivities).where(owned(liveActivities.userId)),
     db.delete(devices).where(owned(devices.userId)),
     db.delete(expiryNotices).where(owned(expiryNotices.userId)),
+    db.delete(termsNotices).where(owned(termsNotices.userId)),
     db.delete(subscriptions).where(owned(subscriptions.userId)),
     db
       .update(hops)

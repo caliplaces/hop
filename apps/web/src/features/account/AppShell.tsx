@@ -11,7 +11,7 @@ type Tab = {
   to: "/app" | "/app/my-hop";
   label: string;
   icon: LucideIcon;
-  /** Pages that belong to the tab: an event's page is part of the inbox. */
+  /** Pages that belong to the tab: an event's page (and Highlights) are part of the inbox. */
   owns: (path: string) => boolean;
 };
 
@@ -20,7 +20,8 @@ const TABS: Tab[] = [
     to: "/app",
     label: "Inbox",
     icon: Inbox,
-    owns: (path) => path === "/app" || path.startsWith("/app/events"),
+    owns: (path) =>
+      path === "/app" || path.startsWith("/app/events") || path.startsWith("/app/highlights"),
   },
   {
     to: "/app/my-hop",

@@ -1,6 +1,6 @@
 import type { WebPrice } from "@hop/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Infinity as Forever, HardDrive, type LucideIcon, Sparkles } from "lucide-react";
+import { Infinity as Forever, HardDrive, type LucideIcon, Sparkles, Star } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
@@ -103,6 +103,7 @@ export function HopPlusOffer({ perks = false }: { perks?: boolean }) {
             <Perk icon={HardDrive}>{`${formatBytes(plusStorage)} of storage`}</Perk>
           )}
           <Perk icon={Forever}>Every clip kept for good</Perk>
+          <Perk icon={Star}>Highlights: your best clips in one place</Perk>
           <Perk icon={Sparkles}>The Hop+ mark on your page</Perk>
         </ul>
       )}

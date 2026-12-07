@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { COLOR_IDS, type ColorId } from "./colors";
-import { MAX_FILE_BYTES, MAX_PARTS_PER_SIGN_REQUEST, MIN_FILE_BYTES } from "./limits";
+import {
+  MAX_FILE_BYTES,
+  MAX_HIGHLIGHTS_PER_REQUEST,
+  MAX_PARTS_PER_SIGN_REQUEST,
+  MIN_FILE_BYTES,
+} from "./limits";
 
 /** An emoji, with any colour or skin-tone modifiers, and others joined to it. */
 const EMOJI =
@@ -248,9 +253,22 @@ export type InboxFile = {
   contributorVerified: boolean;
   note: string | null;
   createdAt: number;
+  /**
+   * In the athlete's Highlights. Servers from before Highlights leave it
+   * out: not kept.
+   */
+  kept?: boolean;
 };
 
 export type InboxPage = { files: InboxFile[]; nextCursor: string | null };
+
+/** Clips to add to, or remove from, Highlights: the athlete's own, finished ones. */
+export const highlightsSchema = z.object({
+  ids: z.array(z.string().min(1).max(64)).min(1).max(MAX_HIGHLIGHTS_PER_REQUEST),
+});
+
+/** Which of the clips asked for are now in Highlights, or now out of them. */
+export type HighlightsChange = { ids: string[] };
 
 /**
  * Registers Event mode's push token (the URL's last segment, URL-encoded) so
@@ -329,9 +347,19 @@ export type PlanStatus = {
    * Free-plan clips the athlete has been told are leaving: how many, the day
    * the first notice named (`on`, YYYY-MM-DD), and when those may go (ms
    * since 1970), which is after that day has ended in every time zone. Null
-   * when none are, as always with Hop+.
+   * when none are, as always with Hop+. `highlights` says how many of them
+   * are Highlights (servers from before Highlights leave it out).
    */
-  expiring: { clips: number; on: string; at: number } | null;
+  expiring: { clips: number; on: string; at: number; highlights?: number } | null;
+  /**
+   * The athlete's Highlights: how many clips, and how many days they're kept
+   * after Hop+ ends, as is every clip Hop+ kept: PLUS_LAPSE_DAYS, or
+   * PLUS_LAPSE_DAYS_BEFORE_CHANGE for this athlete if their Hop+ ended, or
+   * their current period ends, by PLUS_LAPSE_CHANGE_AT. Without Hop+ they
+   * can't be changed, only looked at, saved and deleted. Servers from before
+   * Highlights leave it out.
+   */
+  highlights?: { clips: number; graceDays: number };
 };
 
 /** A Hop+ price on the website, from Stripe: `amount` in the currency's minor unit (cents). */
@@ -373,6 +401,55 @@ export type HopActivation = { ok: true; activatedAt: number };
  * clock): how many, and the newest few, newest first. Event mode counts with it.
  */
 export type HopArrivals = { count: number; latest: InboxFile[] };
+
+/**
+ * The event a Hop QR code named (its link's last part: parseHopCode in
+ * links.ts), to send clips there instead of the athlete's current Hop.
+ */
+const eventSlugSchema = z.string().trim().toLowerCase().min(1).max(64);
+
+/** Looking up who to send clips to: the event, if a QR code named one. */
+export const sendLookupSchema = z.object({ event: eventSlugSchema.optional() });
+
+/**
+ * Asking for a pass to send someone clips from the app: their @handle,
+ * exactly as typed or scanned (with or without the @), and the event a QR
+ * code named, if any.
+ */
+export const sendPassSchema = z.object({
+  handle: z.string().min(1).max(64),
+  event: eventSlugSchema.optional(),
+});
+export type SendPassInput = z.infer<typeof sendPassSchema>;
+
+/**
+ * Who the app is about to send clips to (GET /api/me/send/to/:handle): only
+ * what their page already shows anyone, and where the clips would land.
+ */
+export type SendRecipient = {
+  owner: PublicHop["owner"];
+  /** The event the QR code named, or else their current Hop. */
+  hop: { id: string; slug: string; title: string; status: HopStatus };
+  /** Whether that Hop takes clips right now: it's open. */
+  canReceive: boolean;
+};
+
+/**
+ * A pass for sending to one Hop from the app, for 2 hours: the same kind
+ * the website gets, used the same way (POST /api/hops/:hopId/uploads with
+ * `x-hop-pass`), but only with the app session it was made for.
+ */
+export type SendPass = { pass: string; expiresAt: number; hopId: string };
+
+/** Hop's team stops an account sending clips from the app, or lets it again. */
+export const sendSuspensionSchema = z.object({ suspended: z.boolean() });
+
+/** An account's sending, as Hop's team set it. */
+export type SendSuspension = {
+  id: string;
+  handle: string | null;
+  sendSuspendedAt: number | null;
+};
 
 export const fileUrlsSchema = z.object({
   ids: z.array(z.string().min(1).max(64)).min(1).max(100),

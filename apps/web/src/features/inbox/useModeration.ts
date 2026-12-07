@@ -15,6 +15,7 @@ export function useModeration() {
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["files"] });
     queryClient.invalidateQueries({ queryKey: ["hops"] });
+    queryClient.invalidateQueries({ queryKey: ["highlights"] });
     queryClient.invalidateQueries({ queryKey: ["cover"] });
     queryClient.invalidateQueries({ queryKey: ["plan"] });
   };

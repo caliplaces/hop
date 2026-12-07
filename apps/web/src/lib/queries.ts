@@ -69,6 +69,25 @@ export const queries = {
         ),
     }),
 
+  /** The athlete's Highlights, newest first. */
+  highlights: () =>
+    infiniteQueryOptions({
+      queryKey: ["highlights"],
+      initialPageParam: null as string | null,
+      queryFn: ({ pageParam }) =>
+        api<InboxPage>(
+          pageParam ? `/me/highlights?cursor=${encodeURIComponent(pageParam)}` : "/me/highlights",
+        ),
+      getNextPageParam: (last) => last.nextCursor,
+    }),
+
+  /** The Highlights card's cover: the three newest. */
+  highlightsCover: () =>
+    queryOptions({
+      queryKey: ["cover", "highlights"],
+      queryFn: () => api<InboxPage>("/me/highlights?limit=3").then((page) => page.files),
+    }),
+
   files: (hopId: string | null) =>
     infiniteQueryOptions({
       queryKey: ["files", hopId],

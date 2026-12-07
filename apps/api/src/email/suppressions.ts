@@ -1,4 +1,4 @@
-import { eq, lt, sql } from "drizzle-orm";
+import { eq, lt, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type { Db } from "../db";
 import { emailSuppressions, undeliveredEmails, users } from "../db/schema";
 
@@ -30,6 +30,26 @@ export function normalizeAddress(address: string): string {
   while (start < end && address[start] === " ") start++;
   while (end > start && address[end - 1] === " ") end--;
   return address.slice(start, end).replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+}
+
+/**
+ * SQL: Hop may email this athlete: not deleted, and a verified address
+ * that isn't on the list (lower(trim()) is exactly normalizeAddress). How
+ * expiry notices (src/expiry.ts) and the terms notice (src/terms.ts) pick
+ * whom to email.
+ */
+export function emailableSql(userId: SQLWrapper): SQL {
+  return sql`exists (
+    select 1 from ${users} as owner
+    where owner.id = ${userId}
+      and owner.deleted_at is null
+      and owner.email is not null
+      and owner.email_verified = 1
+      and not exists (
+        select 1 from ${emailSuppressions}
+        where ${emailSuppressions.email} = lower(trim(owner.email))
+      )
+  )`;
 }
 
 /** Whether Hop no longer emails this address. */

@@ -18,10 +18,10 @@ import {
   updateHopSchema,
   updateProfileSchema,
 } from "@hop/shared";
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
-import { type Db, getDb } from "../db";
+import { type Db, getDb, inJsonList } from "../db";
 import { type FileRow, files, hops, users } from "../db/schema";
 import { sendAccountDeletedEmail } from "../email/account-deleted";
 import { isSuppressed } from "../email/suppressions";
@@ -41,11 +41,11 @@ import { cancelForDeletion, lockCheckout, stripeEnabled, unlockCheckout } from "
 import { validate } from "../lib/validate";
 import { findUserByHandle, toMe } from "./auth";
 
-const PAGE_SIZE = 60;
+export const PAGE_SIZE = 60;
 /** Arrivals name the senders of this many of the newest clips. */
 const ARRIVALS_LATEST = 10;
 
-function toInboxFile(f: FileRow): InboxFile {
+export function toInboxFile(f: FileRow): InboxFile {
   return {
     id: f.id,
     hopId: f.hopId,
@@ -57,6 +57,30 @@ function toInboxFile(f: FileRow): InboxFile {
     contributorVerified: f.contributorUserId !== null,
     note: f.note,
     createdAt: f.createdAt,
+    kept: f.keptAt !== null,
+  };
+}
+
+/**
+ * SQL: clips older than a page's `cursor` ("<createdAt>:<id>", the last clip
+ * it had), newest first; undefined for the first page; null when it isn't
+ * one.
+ */
+export function olderThan(cursor: string | undefined): SQL | undefined | null {
+  if (!cursor) return undefined;
+  const [at, id] = cursor.split(":");
+  const createdAt = Number(at);
+  if (!id || !Number.isFinite(createdAt)) return null;
+  return or(lt(files.createdAt, createdAt), and(eq(files.createdAt, createdAt), lt(files.id, id)));
+}
+
+/** A page of clips, newest first, from `limit + 1` rows. */
+export function toInboxPage(rows: FileRow[], limit: number): InboxPage {
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    files: page.map(toInboxFile),
+    nextCursor: rows.length > limit && last ? `${last.createdAt}:${last.id}` : null,
   };
 }
 
@@ -413,30 +437,16 @@ export const meRoutes = new Hono<AppEnv>()
       const { hopId, cursor, limit = PAGE_SIZE } = c.req.valid("query");
       const conditions = [eq(files.ownerId, user.id), eq(files.status, "complete")];
       if (hopId) conditions.push(eq(files.hopId, hopId));
-      if (cursor) {
-        const [at, id] = cursor.split(":");
-        const createdAt = Number(at);
-        if (!id || !Number.isFinite(createdAt)) return fail(c, 400, "invalid_cursor");
-        const before = or(
-          lt(files.createdAt, createdAt),
-          and(eq(files.createdAt, createdAt), lt(files.id, id)),
-        );
-        if (before) conditions.push(before);
-      }
+      const before = olderThan(cursor);
+      if (before === null) return fail(c, 400, "invalid_cursor");
+      if (before) conditions.push(before);
       const rows = await getDb(c.env.DB)
         .select()
         .from(files)
         .where(and(...conditions))
         .orderBy(desc(files.createdAt), desc(files.id))
         .limit(limit + 1);
-
-      const page = rows.slice(0, limit);
-      const last = page.at(-1);
-      const result: InboxPage = {
-        files: page.map(toInboxFile),
-        nextCursor: rows.length > limit && last ? `${last.createdAt}:${last.id}` : null,
-      };
-      return c.json(result);
+      return c.json(toInboxPage(rows, limit));
     },
   )
 
@@ -469,7 +479,9 @@ export const meRoutes = new Hono<AppEnv>()
     const rows = await getDb(c.env.DB)
       .select()
       .from(files)
-      .where(and(inArray(files.id, ids), eq(files.ownerId, user.id), eq(files.status, "complete")));
+      .where(
+        and(inJsonList(files.id, ids), eq(files.ownerId, user.id), eq(files.status, "complete")),
+      );
     const urls = await Promise.all(
       rows.map(async (f) => ({
         id: f.id,

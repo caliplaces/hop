@@ -1,4 +1,9 @@
-import { EXPIRY_NOTICE_DAYS, PLANS } from "@hop/shared";
+import {
+  EXPIRY_NOTICE_DAYS,
+  PLANS,
+  PLUS_LAPSE_DAYS,
+  PLUS_LAPSE_DAYS_BEFORE_CHANGE,
+} from "@hop/shared";
 import {
   and,
   asc,
@@ -9,7 +14,6 @@ import {
   isNull,
   lte,
   min,
-  not,
   notExists,
   type SQL,
   type SQLWrapper,
@@ -18,7 +22,6 @@ import {
 import { type Db, getDb } from "./db";
 import {
   type ExpiryNoticeRow,
-  emailSuppressions,
   expiryNotices,
   files,
   type UserRow,
@@ -27,11 +30,17 @@ import {
 } from "./db/schema";
 import { clipsExpiringEmail, clipsExpiringPush } from "./email/clips-expiring";
 import { type SendResult, sendEmail } from "./email/send";
-import { isSuppressed } from "./email/suppressions";
+import { emailableSql, isSuppressed } from "./email/suppressions";
 import type { Env } from "./env";
 import { goneStatus } from "./lib/files";
 import { pushToPhones } from "./lib/phones";
-import { hasPlusSql } from "./lib/plans";
+import {
+  hasPlusSql,
+  notePlusSeen,
+  plusEndedByLapseChangeSql,
+  plusGoneSinceSql,
+  plusLapseDays,
+} from "./lib/plans";
 
 /**
  * Free-plan expiry. Free clips are kept for PLANS.free.retentionDays (30),
@@ -60,9 +69,39 @@ import { hasPlusSql } from "./lib/plans";
  * ID (letGoUndelivered), and claimed afresh the next day.
  *
  * Each athlete gets at most one notice a day, covering every clip due one,
- * and at most one reminder a day. Hop+ clears all of it, and for a while
- * after it ends (LAPSE_MARGIN_MS) nothing is noticed or removed, so a renewal
- * Apple hasn't told the API of yet can't cost a subscriber their clips.
+ * and at most one reminder a day. Hop+ clears all of it.
+ *
+ * When Hop+ ends, one timeline applies to everything it kept: inbox clips
+ * past the free plan's 30 days, and Highlights (files.kept_at, the clips the
+ * athlete chose to keep with Hop+, whatever their age). Nothing goes until
+ * Hop+ has ended LAPSE_MARGIN_MS (PLUS_LAPSE_DAYS, 15) ago, so a renewal
+ * Apple hasn't told the API of yet can't cost a subscriber their clips. The
+ * notice is claimed a week before that (LAPSE_NOTICE_AFTER_MS, 8 days), so
+ * nothing goes sooner; like any other notice, it has to reach the athlete
+ * first. When Hop+ ended is when the API last saw the athlete with it, as
+ * well as by their subscriptions (plusGoneSinceSql), so a refund, an unpaid
+ * Stripe invoice or Hop+ moving to another account doesn't shorten the 15
+ * days: each run notes who has Hop+ first. That note may be an hour (and a
+ * run) behind, but a notice's clips go at least seven and a half days after
+ * its claim: more than 15 days and 10 hours after Hop+ ended. The claim and
+ * the removal ask the same question of both kinds of clip (lapsedSql).
+ *
+ * The 15 days apply to Hop+ that ends from PLUS_LAPSE_CHANGE_AT (15 January
+ * 2027) on. Until then Hop's terms promised 30, so Hop+ that ended by then
+ * keeps them: a notice 23 days after it ended
+ * (LAPSE_NOTICE_AFTER_BEFORE_CHANGE_MS), and nothing gone for 30
+ * (LAPSE_MARGIN_BEFORE_CHANGE_MS). Which applies is judged the same way, by
+ * the subscriptions and by when the API last saw the athlete with Hop+:
+ * only Hop+ they had after the change puts them under the 15 days, and a
+ * refund or an account move only ever makes Hop+ look shorter, never
+ * longer. Both are asked again at the claim and at the removal. From 14
+ * February 2027 on the 30 days can't matter any more, and that branch of
+ * lapsedSql can go.
+ *
+ * Whenever the claim comes, the notice still names a day a week on: an
+ * athlete whose Hop+ ended weeks before any notice could be claimed (the
+ * margin was once 30 days, or their address was unverified or bounced) is
+ * noticed then, and their clips go a week after that, never at once.
  *
  * The state is in expiry_notices (one row per athlete and batch) and on each
  * clip: files.expiry_notice_batch (claimed into that notice) and
@@ -87,8 +126,17 @@ const MAX_RETRY_MS = 60 * 60 * 1000;
  * it names is still more than a week off.
  */
 const GIVE_UP_AFTER_MS = 6 * 60 * 60 * 1000;
-/** After Hop+ ends, nothing is noticed or removed for this long (see above). */
-export const LAPSE_MARGIN_MS = 30 * DAY_MS;
+/** After Hop+ ends, nothing it kept is removed for this long (see above)… */
+export const LAPSE_MARGIN_MS = PLUS_LAPSE_DAYS * DAY_MS;
+/** …so its notice is claimed a week earlier, a week ahead like any other. */
+export const LAPSE_NOTICE_AFTER_MS = LAPSE_MARGIN_MS - NOTICE_MS;
+/**
+ * The same for Hop+ that ended by PLUS_LAPSE_CHANGE_AT: 30 days, as the
+ * terms promised until then, so a notice 23 days after it ended. Delete
+ * from 14 February 2027 on, with lapsedSql's second branch.
+ */
+export const LAPSE_MARGIN_BEFORE_CHANGE_MS = PLUS_LAPSE_DAYS_BEFORE_CHANGE * DAY_MS;
+export const LAPSE_NOTICE_AFTER_BEFORE_CHANGE_MS = LAPSE_MARGIN_BEFORE_CHANGE_MS - NOTICE_MS;
 /** Reminders go once the clips are this close to going… */
 const REMIND_FROM_MS = 2 * DAY_MS;
 /** …and not this close: too late to help. */
@@ -130,28 +178,70 @@ function dayOf(goes: number): number {
 const isComplete = sql`+${files.status} = 'complete'`;
 
 /**
- * SQL: this athlete may be noticed now. Not deleted, a verified address to
- * tell that Hop still emails (lower(trim()) is exactly normalizeAddress, in
- * email/suppressions.ts), no Hop+ now or lately, and no notice claimed, or
- * given, in the last day.
+ * SQL: Hop+ ended long enough ago that what it kept may go `ahead` from
+ * `now`: a week ahead for the notice's claim (NOTICE_MS), none for the
+ * removal. "Ended" as plusGoneSinceSql judges it, by the subscriptions and
+ * by when the API last saw the athlete with Hop+.
+ *
+ * Hop+ that ended from PLUS_LAPSE_CHANGE_AT on waits LAPSE_MARGIN_MS (15
+ * days); Hop+ that ended by then waits LAPSE_MARGIN_BEFORE_CHANGE_MS (30),
+ * as the terms promised then. "Ended 30 days ago" also covers Hop+ that
+ * ended after the change, which then ended more than 15 days ago too, so
+ * the two branches are: ended 30 days ago, or ended 15 days ago and after
+ * the change. Never-Hop+ athletes pass either way.
+ *
+ * Delete the second branch from 14 February 2027 on, leaving
+ * plusGoneSinceSql(userId, now + ahead - LAPSE_MARGIN_MS): from then on,
+ * Hop+ that ended by the change ended more than 30 days ago, and it changes
+ * nothing. See plusEndedByLapseChangeSql in lib/plans.ts.
+ */
+function lapsedSql(userId: SQLWrapper, now: number, ahead: number): SQL {
+  const before = plusGoneSinceSql(userId, now + ahead - LAPSE_MARGIN_BEFORE_CHANGE_MS);
+  const after = plusGoneSinceSql(userId, now + ahead - LAPSE_MARGIN_MS);
+  return sql`(${before} or (${after} and not ${plusEndedByLapseChangeSql(userId)}))`;
+}
+
+/**
+ * SQL: this athlete may be noticed now. Hop may email them (emailableSql, in
+ * email/suppressions.ts), Hop+ ended long enough ago for a notice a week
+ * ahead (lapsedSql: 8 days, or 23 if it ended by PLUS_LAPSE_CHANGE_AT),
+ * whichever of their clips are due, and no notice claimed, or given, in the
+ * last day.
  */
 function claimable(userId: SQLWrapper, now: number): SQL {
-  return sql`exists (
-    select 1 from ${users} as owner
-    where owner.id = ${userId}
-      and owner.deleted_at is null
-      and owner.email is not null
-      and owner.email_verified = 1
-      and not exists (
-        select 1 from ${emailSuppressions}
-        where ${emailSuppressions.email} = lower(trim(owner.email))
-      )
-  )
-  and not ${hasPlusSql(userId, now - LAPSE_MARGIN_MS)}
+  return sql`${emailableSql(userId)}
+  and ${lapsedSql(userId, now, NOTICE_MS)}
   and not exists (
     select 1 from ${expiryNotices} as recent
     where recent.user_id = ${userId}
       and (recent.batch > ${now - DAY_MS} or recent.given_at > ${now - DAY_MS})
+  )`;
+}
+
+/** Clips this old are due a notice, a week before they're 30 days old. */
+const dueBy = (now: number) => now - (RETENTION_MS - NOTICE_MS);
+
+/**
+ * SQL: the clip is one of `userId`'s due a notice, once they may be noticed
+ * (claimable, which holds the Hop+ check for both kinds): a clip 23 days old,
+ * or one of their Highlights, whatever its age. Each kind is read through
+ * its own small index, files_unnoticed_idx and files_kept_idx (the unary +
+ * keeps SQLite off the status indexes for the second), then each clip by its
+ * ID. Only ever used with claimable, or under a notice claimed with it.
+ */
+function dueClips(userId: string, now: number): SQL {
+  return sql`${files.id} in (
+    select id from ${files}
+    where ${files.ownerId} = ${userId}
+      and ${files.status} = 'complete'
+      and ${files.expiryNoticeBatch} is null
+      and ${files.completedAt} <= ${dueBy(now)}
+    union all
+    select id from ${files}
+    where ${files.ownerId} = ${userId}
+      and ${files.keptAt} is not null
+      and +${files.status} = 'complete'
+      and ${files.expiryNoticeBatch} is null
   )`;
 }
 
@@ -171,6 +261,7 @@ export async function remindOfExpiry(env: Env, now = Date.now()): Promise<void> 
   const db = getDb(env.DB);
   const started = Date.now();
   const inBudget = () => Date.now() - started < RUN_BUDGET_MS;
+  await notePlusSeen(db, now);
   await keepForHopPlus(db, now);
   await claimNotices(db, now);
   const given = await sendNotices(env, db, now, inBudget);
@@ -200,34 +291,38 @@ async function keepForHopPlus(db: Db, now: number) {
  * notices, or notice anyone twice in a day.
  */
 async function claimNotices(db: Db, now: number) {
-  const dueBy = now - (RETENTION_MS - NOTICE_MS);
   const due = await db
     .select({ id: users.id })
     .from(users)
     .where(
       and(
-        // First: a few lookups by ID, which rule out Hop+ libraries before
-        // any clip is read.
+        // First: a few lookups by ID, which rule out Hop+ libraries (now or
+        // lately) before any clip is read.
         claimable(users.id, now),
-        // Read through files_unnoticed_idx.
-        sql`exists (
-          select 1 from ${files}
-          where ${files.ownerId} = ${users.id}
-            and ${files.status} = 'complete'
-            and ${files.expiryNoticeBatch} is null
-            and ${files.completedAt} <= ${dueBy}
+        sql`(
+          exists (
+            -- Read through files_unnoticed_idx.
+            select 1 from ${files}
+            where ${files.ownerId} = ${users.id}
+              and ${files.status} = 'complete'
+              and ${files.expiryNoticeBatch} is null
+              and ${files.completedAt} <= ${dueBy(now)}
+          )
+          or exists (
+            -- Read through files_kept_idx, as in dueClips.
+            select 1 from ${files}
+            where ${files.ownerId} = ${users.id}
+              and ${files.keptAt} is not null
+              and +${files.status} = 'complete'
+              and ${files.expiryNoticeBatch} is null
+          )
         )`,
       ),
     )
     .limit(PER_RUN);
 
   for (const { id } of due) {
-    const unnoticed = and(
-      eq(files.ownerId, id),
-      sql`${files.status} = 'complete'`,
-      isNull(files.expiryNoticeBatch),
-      lte(files.completedAt, dueBy),
-    );
+    const unnoticed = dueClips(id, now);
     // The notice, naming as many clips as it then claims; no row when there
     // are none, or when the athlete may no longer be noticed. Its clips are
     // claimed only if it was.
@@ -238,6 +333,10 @@ async function claimNotices(db: Db, now: number) {
             userId: files.ownerId,
             batch: sql<number>`${now}`.as("batch"),
             clips: count().as("clips"),
+            highlights:
+              sql<number>`sum(case when ${files.keptAt} is not null then 1 else 0 end)`.as(
+                "highlights",
+              ),
             goesAt: sql<number>`${goesAt(statedDay(now))}`.as("goes_at"),
             attempts: sql<number>`0`.as("attempts"),
             nextAttemptAt: sql<number>`${now}`.as("next_attempt_at"),
@@ -342,7 +441,17 @@ async function sendNotice(env: Env, db: Db, listed: ExpiryNoticeRow, now: number
   }
 
   // As claimed, so a retry sends the very same email under the same key.
-  const news = { clips: notice.clips, day: dayOf(notice.goesAt), when: "notice" as const };
+  const news = {
+    clips: notice.clips,
+    highlights: notice.highlights,
+    // Not from the claim, but settled once Hop+ has ended (Hop+ coming back
+    // clears the notice). Should it change between tries anyway, Resend
+    // refuses the new wording under the old key, and the notice is let go
+    // after its tries: its clips stay.
+    lapseDays: await plusLapseDays(db, user.id),
+    day: dayOf(notice.goesAt),
+    when: "notice" as const,
+  };
   // Pushed once (a try that fails is tried again), whatever happens to the email.
   const pushed =
     notice.pushedAt === null &&
@@ -477,7 +586,7 @@ async function sendReminders(env: Env, db: Db, now: number, inBudget: () => bool
     if (claimed.length === 0) continue;
 
     const left = await db
-      .select({ clips: count() })
+      .select({ clips: count(), highlights: count(files.keptAt) })
       .from(files)
       .where(
         and(
@@ -491,7 +600,13 @@ async function sendReminders(env: Env, db: Db, now: number, inBudget: () => bool
     const user = await db.select().from(users).where(eq(users.id, userId)).get();
     if (!left?.clips || !user || user.deletedAt) continue;
 
-    const news = { clips: left.clips, day: dayOf(next.goesAt), when: "reminder" as const };
+    const news = {
+      clips: left.clips,
+      highlights: left.highlights,
+      lapseDays: await plusLapseDays(db, userId),
+      day: dayOf(next.goesAt),
+      when: "reminder" as const,
+    };
     // The same collapse ID as the notice: on the phone, this replaces it.
     const pushed = await push(env, db, userId, news, `expiring-${next.batch}`, now);
     const emailed =
@@ -502,6 +617,16 @@ async function sendReminders(env: Env, db: Db, now: number, inBudget: () => bool
   }
   return sent;
 }
+
+/** What a notice or reminder tells the athlete. */
+type ExpiryNews = {
+  clips: number;
+  highlights: number;
+  /** The days Hop+ kept them after it ended, as the email says (plusLapseDays). */
+  lapseDays: number;
+  day: number;
+  when: "notice" | "reminder";
+};
 
 function hasAddress(user: UserRow): user is UserRow & { email: string } {
   return Boolean(user.email && user.emailVerified);
@@ -515,7 +640,7 @@ function hasAddress(user: UserRow): user is UserRow & { email: string } {
 async function email(
   env: Env,
   user: UserRow,
-  news: { clips: number; day: number; when: "notice" | "reminder" },
+  news: ExpiryNews,
   idempotencyKey: string,
 ): Promise<SendResult | { status: "failed" }> {
   if (!hasAddress(user)) return { status: "failed" };
@@ -538,7 +663,7 @@ function push(
   env: Env,
   db: Db,
   userId: string,
-  news: { clips: number; day: number; when: "notice" | "reminder" },
+  news: ExpiryNews,
   collapseId: string,
   now: number,
 ): Promise<boolean> {
@@ -592,7 +717,10 @@ export async function letGoUndelivered(db: Db, emailId: string, now = Date.now()
  * hidden if held for a report). Returns how many.
  *
  * Checked here again, whatever the clip says: its notice was given and not
- * let go, and its athlete hasn't had Hop+ lately.
+ * let go, its day has ended everywhere, the clip is past the free plan's 30
+ * days or in Highlights, and its athlete hasn't had Hop+ (nor been seen with
+ * it) in the last LAPSE_MARGIN_MS, or LAPSE_MARGIN_BEFORE_CHANGE_MS if it
+ * ended by PLUS_LAPSE_CHANGE_AT (lapsedSql): the same check for both kinds.
  */
 export async function expireClips(db: Db, now = Date.now(), limit = 5000): Promise<number> {
   const due = db
@@ -603,7 +731,6 @@ export async function expireClips(db: Db, now = Date.now(), limit = 5000): Promi
         // Read through files_goes_idx.
         lte(files.expiryGoesAt, now),
         isComplete,
-        lte(files.completedAt, now - RETENTION_MS),
         sql`exists (
           select 1 from ${expiryNotices} as notice
           where notice.user_id = ${files.ownerId}
@@ -612,7 +739,8 @@ export async function expireClips(db: Db, now = Date.now(), limit = 5000): Promi
             and notice.abandoned_at is null
             and notice.goes_at <= ${now}
         )`,
-        not(hasPlusSql(files.ownerId, now - LAPSE_MARGIN_MS)),
+        sql`(${files.completedAt} <= ${now - RETENTION_MS} or ${files.keptAt} is not null)`,
+        lapsedSql(files.ownerId, now, 0),
       ),
     )
     .limit(limit);
@@ -626,8 +754,8 @@ export async function expireClips(db: Db, now = Date.now(), limit = 5000): Promi
 
 /**
  * For the plan: the athlete's clips leaving first (the earliest notice's
- * day), how many, and when they go. Clips in later notices come up once
- * these have gone.
+ * day), how many (and how many of them are Highlights), and when they go.
+ * Clips in later notices come up once these have gone.
  */
 export async function expiring(db: Db, userId: string) {
   // Read through files_notice_idx.
@@ -645,12 +773,17 @@ export async function expiring(db: Db, userId: string) {
   if (first?.at == null) return null;
   const at = Number(first.at);
   const row = await db
-    .select({ clips: count() })
+    .select({ clips: count(), highlights: count(files.keptAt) })
     .from(files)
     .where(and(noticed, eq(files.expiryGoesAt, at)))
     .get();
   if (!row?.clips) return null;
-  return { clips: row.clips, on: new Date(dayOf(at)).toISOString().slice(0, 10), at };
+  return {
+    clips: row.clips,
+    on: new Date(dayOf(at)).toISOString().slice(0, 10),
+    at,
+    highlights: row.highlights,
+  };
 }
 
 /**

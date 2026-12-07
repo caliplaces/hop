@@ -88,6 +88,70 @@
     <string name="report_footnote">Hop’s team gets your report with this clip, and looks into it.</string>
     <string name="report_send">Send report</string>
     <string name="report_sent">Thanks. Hop’s team will look into it.</string>
+    <string name="ok">OK</string>
+    <string name="select">Select</string>
+    <string name="select_done">Done</string>
+    <string name="select_all">Select all</string>
+    <string name="select_none">Deselect all</string>
+    <plurals name="selected_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <plurals name="clips_saved">
+        <item quantity="one">Saved %d clip to your gallery, in Hop</item>
+        <item quantity="other">Saved %d clips to your gallery, in Hop</item>
+    </plurals>
+    <plurals name="clips_delete_title">
+        <item quantity="one">Delete %d clip?</item>
+        <item quantity="other">Delete %d clips?</item>
+    </plurals>
+    <string name="clips_delete_message">They’re gone for good, from your inbox and from Hop.</string>
+
+    <!-- Highlights: the clips an athlete keeps, from every event, with Hop+ -->
+    <string name="highlights">Highlights</string>
+    <string name="highlights_none">Keep your best clips here</string>
+    <string name="highlights_open">Show your Highlights</string>
+    <string name="highlights_keep">Keep in Highlights</string>
+    <string name="highlights_remove">Remove from Highlights</string>
+    <string name="clip_in_highlights">%1$s, in Highlights</string>
+    <plurals name="highlights_kept">
+        <item quantity="one">Kept in Highlights</item>
+        <item quantity="other">Kept %d clips in Highlights</item>
+    </plurals>
+    <plurals name="highlights_removed">
+        <item quantity="one">Removed from Highlights</item>
+        <item quantity="other">Removed %d clips from Highlights</item>
+    </plurals>
+    <string name="highlights_failed">Highlights couldn’t be changed. Try again.</string>
+    <string name="highlights_plus_title">Highlights come with Hop+</string>
+    <string name="highlights_plus_message">With Hop+, you can keep the clips you love in Highlights, from every event in one place.</string>
+    <string name="highlights_plus_ended">Your Hop+ has ended</string>
+    <string name="highlights_ended_message">Your Highlights can’t be changed without it. You can still watch, save and delete them.</string>
+    <plurals name="highlights_grace">
+        <item quantity="one">Your Highlights stay for %d day after it ends, then they’re deleted. Save the ones you want to keep.</item>
+        <item quantity="other">Your Highlights stay for %d days after it ends, then they’re deleted. Save the ones you want to keep.</item>
+    </plurals>
+    <plurals name="highlights_leave_today">
+        <item quantity="one">%d Highlight leaves today</item>
+        <item quantity="other">%d Highlights leave today</item>
+    </plurals>
+    <plurals name="highlights_leave_tomorrow">
+        <item quantity="one">%d Highlight leaves tomorrow</item>
+        <item quantity="other">%d Highlights leave tomorrow</item>
+    </plurals>
+    <plurals name="highlights_leave_on">
+        <item quantity="one">%1$d Highlight leaves on %2$s</item>
+        <item quantity="other">%1$d Highlights leave on %2$s</item>
+    </plurals>
+    <plurals name="highlights_leave_soon">
+        <item quantity="one">%d Highlight leaves soon</item>
+        <item quantity="other">%d Highlights leave soon</item>
+    </plurals>
+    <string name="highlights_leave_detail">Your Hop+ has ended, so they’re deleted then. Save the ones you want to keep.</string>
+    <string name="highlights_empty_title">No Highlights yet</string>
+    <string name="highlights_empty_message">Open a clip and tap the star to keep it here, from any event.</string>
+    <string name="highlights_empty_free_title">Highlights come with Hop+</string>
+    <string name="highlights_empty_free_message">With Hop+, you can keep the clips you love here, from every event in one place.</string>
     <plurals name="expiry_today">
         <item quantity="one">%d clip leaves today</item>
         <item quantity="other">%d clips leave today</item>

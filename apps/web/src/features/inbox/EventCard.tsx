@@ -13,7 +13,7 @@ export function eventSummary(hop: HopSummary): string {
   return hop.fileCount === 0 ? "No clips yet" : `${clips} · ${formatBytes(hop.totalBytes)}`;
 }
 
-function Cover({ file }: { file: InboxFile }) {
+export function Cover({ file }: { file: InboxFile }) {
   const [failed, setFailed] = useState(false);
   if (!file.hasThumbnail || failed) return <div className="size-full bg-surface-2" />;
   return (
@@ -32,7 +32,7 @@ function Cover({ file }: { file: InboxFile }) {
  * Whether the element has come near the screen (and stays true after), so
  * an inbox of many events only loads the covers someone scrolls to.
  */
-function useNearScreen<T extends Element>() {
+export function useNearScreen<T extends Element>() {
   const ref = useRef<T>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
@@ -82,7 +82,11 @@ function MosaicTiles({ hop, color, load }: { hop: HopSummary; color: string; loa
     );
   }
   if (cover.isPending) return <div className="skeleton size-full" />;
+  return <Tiles clips={clips} />;
+}
 
+/** One to three clips tiled as a card's cover: the newest biggest. */
+export function Tiles({ clips }: { clips: InboxFile[] }) {
   const [first, second, third] = clips;
   return (
     <div

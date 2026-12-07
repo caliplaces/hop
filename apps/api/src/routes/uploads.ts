@@ -9,6 +9,7 @@ import {
   MAX_UPLOADS_PER_PASS,
   PART_BYTES,
   PENDING_RESERVATION_MS,
+  PENDING_UPLOAD_MAX_MS,
   partCount,
   partLength,
   randomContributorName,
@@ -18,62 +19,80 @@ import {
 } from "@hop/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
-import { type Db, getDb } from "../db";
-import { type FileRow, files, hops } from "../db/schema";
+import { batchSql, type Db, getDb } from "../db";
+import { type FileRow, files, hops, sends } from "../db/schema";
 import type { AppEnv, Env } from "../env";
 import { newId, randomToken, sha256Hex, signPayload, verifyPayload } from "../lib/crypto";
 import { originalKey, removeFile, thumbnailKey } from "../lib/files";
 import { BodyTooLargeError, clientIp, fail, readBodyCapped } from "../lib/http";
+import { BLOCKED_MESSAGE, HOP_CLOSED_MESSAGE, HOP_PASS_TTL_MS, type HopPass } from "../lib/passes";
 import { storageLimitSql } from "../lib/plans";
 import { blockedSql, isBlocked, senderKey } from "../lib/senders";
+import {
+  failLimit,
+  failSender,
+  resumeRoomSql,
+  senderProblem,
+  sendLimitReached,
+  sendLimitSql,
+} from "../lib/sending";
 import { SNIFF_BYTES, sniffMedia } from "../lib/sniff";
 import { normalizeEtag, presignUploadPart } from "../lib/storage";
 import { verifyTurnstile } from "../lib/turnstile";
 import { validate } from "../lib/validate";
 import { pushArrivals } from "../live";
 
-/** What a blocked sender hears: plainly, without saying who or why. */
-const BLOCKED_MESSAGE = "You can't send clips to this Hop.";
-
 /**
- * A pass proves the contributor solved Turnstile for this hop recently. It
- * names the sender (their browser key, hashed: lib/senders.ts), so every
- * upload under it counts as theirs. Passes from before had none.
+ * A finished upload's token still works this long, to attach its thumbnail
+ * or retry its completion, and then answers as if the clip were gone.
  */
-type HopPass = {
-  purpose: "hop-pass";
-  exp: number;
-  hopId: string;
-  passId: string;
-  sender?: string;
-};
-const HOP_PASS_TTL_MS = 2 * 60 * 60 * 1000;
-/** Thumbnails can still be attached shortly after the upload completes. */
 const THUMBNAIL_GRACE_MS = 60 * 60 * 1000;
+
+const UPLOAD_EXPIRED = "This upload expired. Please upload the file again.";
+
+/** Past its time to finish: it can't be kept going (PENDING_UPLOAD_MAX_MS). */
+function expired(file: FileRow): boolean {
+  return file.createdAt < Date.now() - PENDING_UPLOAD_MAX_MS;
+}
 
 async function rateLimited(env: Env, key: string): Promise<boolean> {
   const { success } = await env.UPLOAD_LIMITER.limit({ key });
   return !success;
 }
 
-/** Resolves the file an upload token (Authorization: Bearer) grants access to. */
+/**
+ * Resolves the file an upload token (Authorization: Bearer) grants access
+ * to: while it uploads, and shortly after it finishes. Anything else, a clip
+ * finished over an hour ago, held for a report or being removed, looks the
+ * same as one that's gone, so whoever sent it can't use the token to tell
+ * whether the athlete kept it.
+ */
 async function authorizeUpload(c: Context<AppEnv>, db: Db): Promise<FileRow | null> {
   const token = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
   const fileId = c.req.param("fileId");
   if (!token || !fileId) return null;
   const file = await db.select().from(files).where(eq(files.id, fileId)).get();
   if (!file || file.uploadTokenHash !== (await sha256Hex(token))) return null;
-  return file;
+  const live =
+    file.status === "pending" ||
+    (file.status === "complete" && (file.completedAt ?? 0) >= Date.now() - THUMBNAIL_GRACE_MS);
+  return live ? file : null;
 }
 
 /**
  * Keep (or re-take) a pending upload's quota reservation, atomically. A live
  * reservation is just refreshed. One that lapsed after an hour of inactivity
  * only comes back if the owner's quota still has room, so an old upload token
- * can't be used to slip past the quota later. False means the Hop is full or
- * the upload is no longer pending.
+ * can't be used to slip past the quota later; and, from the app, if the
+ * sender has a place free among their uploads under way, so idle uploads
+ * can't come back past that limit (lib/sending.ts). Otherwise it says which
+ * stood in the way. The Hop being full is also the answer for an upload no
+ * longer pending.
  */
-async function holdReservation(db: Db, file: FileRow): Promise<boolean> {
+async function holdReservation(
+  db: Db,
+  file: FileRow,
+): Promise<"held" | "hop_full" | "too_many_uploads"> {
   const now = Date.now();
   const activeSince = now - PENDING_RESERVATION_MS;
   const result = await db.run(sql`
@@ -81,13 +100,24 @@ async function holdReservation(db: Db, file: FileRow): Promise<boolean> {
     where id = ${file.id} and status = 'pending' and (
       last_activity_at > ${activeSince}
       or (
-        select coalesce(sum(size), 0) from ${files}
-        where owner_id = ${file.ownerId} and id != ${file.id}
-          and (status = 'complete' or (status = 'pending' and last_activity_at > ${activeSince}))
-      ) + ${file.size} <= ${storageLimitSql(file.ownerId, now)}
+        (
+          select coalesce(sum(size), 0) from ${files}
+          where owner_id = ${file.ownerId} and id != ${file.id}
+            and (status = 'complete' or (status = 'pending' and last_activity_at > ${activeSince}))
+        ) + ${file.size} <= ${storageLimitSql(file.ownerId, now)}
+        and ${resumeRoomSql(file.id, now)}
+      )
     )
   `);
-  return result.meta.changes === 1;
+  if (result.meta.changes === 1) return "held";
+  const room = await db.get<{ free: number }>(sql`select ${resumeRoomSql(file.id, now)} as free`);
+  return room?.free ? "hop_full" : "too_many_uploads";
+}
+
+/** Why an upload couldn't keep going, as holdReservation says it. */
+function failHold(c: Context<AppEnv>, hold: "hop_full" | "too_many_uploads") {
+  if (hold === "too_many_uploads") return failLimit(c, hold);
+  return fail(c, 507, "hop_full", "This Hop is full right now.");
 }
 
 export const uploadRoutes = new Hono<AppEnv>()
@@ -96,16 +126,19 @@ export const uploadRoutes = new Hono<AppEnv>()
     if (await rateLimited(c.env, `pass:${ip}`)) {
       return fail(c, 429, "rate_limited", "Too many attempts. Try again in a minute.");
     }
+    // Signed in, it's the account sending, and one Hop's team stopped
+    // sending (routes/admin.ts) can't do it here either.
+    const user = c.get("user");
+    if (user && user.sendSuspendedAt !== null) return failSender(c, "sending_suspended");
     const hopId = c.req.param("hopId");
     const db = getDb(c.env.DB);
     const hop = await db.select().from(hops).where(eq(hops.id, hopId)).get();
     if (!hop) return fail(c, 404, "not_found");
-    if (hop.status !== "open")
-      return fail(c, 403, "hop_closed", "This Hop isn't accepting uploads.");
+    if (hop.status !== "open") return fail(c, 403, "hop_closed", HOP_CLOSED_MESSAGE);
     // Before the challenge is checked, so a blocked sender hears it at once.
     // Uploads check again: this is only the early word.
     const sender = await senderKey(c);
-    if (await isBlocked(db, hop.ownerId, sender, c.get("user")?.id ?? null)) {
+    if (await isBlocked(db, hop.ownerId, sender, user?.id ?? null)) {
       return fail(c, 403, "blocked", BLOCKED_MESSAGE);
     }
 
@@ -132,10 +165,27 @@ export const uploadRoutes = new Hono<AppEnv>()
     );
     if (!pass || pass.hopId !== hopId) return fail(c, 403, "pass_required");
 
+    // An app's pass (routes/send.ts) works only in that account's app
+    // session, and only while the account may still send: each upload asks
+    // again, as the account is read afresh with every request.
+    const user = c.get("user");
+    const account = typeof pass.account === "string" ? pass.account : null;
+    if (account !== null) {
+      if (user?.id !== account || c.get("sessionKind") !== "app") {
+        return fail(c, 403, "pass_required");
+      }
+      const problem = senderProblem(user);
+      if (problem) return failSender(c, problem);
+    } else if (user && user.sendSuspendedAt !== null) {
+      // Signed in on the website, it's the same account sending.
+      return failSender(c, "sending_suspended");
+    }
+
     const ip = clientIp(c);
     if (
       (await rateLimited(c.env, `upload:${ip}`)) ||
-      (await rateLimited(c.env, `upload-hop:${hopId}`))
+      (await rateLimited(c.env, `upload-hop:${hopId}`)) ||
+      (account !== null && (await rateLimited(c.env, `upload-account:${account}`)))
     ) {
       return fail(c, 429, "rate_limited", "Slow down a little, then try again.");
     }
@@ -148,8 +198,9 @@ export const uploadRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const hop = await db.select().from(hops).where(eq(hops.id, hopId)).get();
     if (!hop) return fail(c, 404, "not_found");
-    if (hop.status !== "open")
-      return fail(c, 403, "hop_closed", "This Hop isn't accepting uploads.");
+    if (hop.status !== "open") return fail(c, 403, "hop_closed", HOP_CLOSED_MESSAGE);
+    // Never made for one's own Hop; and a Hop never changes hands.
+    if (account === hop.ownerId) return fail(c, 403, "pass_required");
 
     const now = Date.now();
     const activeSince = now - PENDING_RESERVATION_MS;
@@ -172,7 +223,6 @@ export const uploadRoutes = new Hono<AppEnv>()
 
     // Signed-in contributors are credited by their verified handle; anonymous
     // names can't start with "@" (enforced by the schema).
-    const user = c.get("user");
     const contributorName = user
       ? user.handle
         ? `@${user.handle}`
@@ -181,15 +231,19 @@ export const uploadRoutes = new Hono<AppEnv>()
 
     // The pass's sender, whatever cookie comes with the upload: dropping the
     // cookie can't make each upload a new sender, out of reach of a block.
-    const sender = pass.sender ?? (await senderKey(c));
+    // An app's pass names an account and no browser.
+    const sender = account !== null ? null : (pass.sender ?? (await senderKey(c)));
     const fileId = newId("fil");
     const r2Key = originalKey(hop.id, fileId);
     const uploadToken = randomToken();
     const parts = partCount(input.size);
 
     // Reserve quota atomically: the row is only inserted if the owner's stored
-    // bytes plus actively uploading bytes still fit.
-    const reserved = await db.run(sql`
+    // bytes plus actively uploading bytes still fit. From the app, the
+    // sender's own limits are part of the same statement, and the upload goes
+    // in their log in the same transaction, so uploads started at once can't
+    // all take the last place.
+    const reserve = sql`
       insert into ${files} (
         id, hop_id, owner_id, r2_key, original_name, mime, size, part_size, part_count,
         status, pass_id, upload_token_hash, contributor_name, contributor_user_id, note,
@@ -210,8 +264,22 @@ export const uploadRoutes = new Hono<AppEnv>()
         and (select status from ${hops} where id = ${hop.id}) = 'open'
         -- And not from someone the owner blocked.
         and not ${blockedSql(hop.ownerId, sender, user?.id ?? null)}
-    `);
-    if (reserved.meta.changes !== 1) {
+        ${account !== null ? sql`and ${sendLimitSql(account, hop.ownerId, input.size, now)} is null returning id` : sql``}
+    `;
+    const reserved =
+      account === null
+        ? (await db.run(reserve)).meta.changes === 1
+        : (
+            await batchSql(c.env.DB, [
+              reserve,
+              sql`
+                insert into ${sends} (file_id, sender_id, owner_id, size, created_at)
+                select ${fileId}, ${account}, ${hop.ownerId}, ${input.size}, ${now}
+                where exists (select 1 from ${files} where id = ${fileId})
+              `,
+            ])
+          )[0]?.length === 1;
+    if (!reserved) {
       if (await isBlocked(db, hop.ownerId, sender, user?.id ?? null)) {
         return fail(c, 403, "blocked", BLOCKED_MESSAGE);
       }
@@ -220,9 +288,10 @@ export const uploadRoutes = new Hono<AppEnv>()
         .from(hops)
         .where(eq(hops.id, hop.id))
         .get();
-      if (still?.status !== "open") {
-        return fail(c, 403, "hop_closed", "This Hop isn't accepting uploads.");
-      }
+      if (still?.status !== "open") return fail(c, 403, "hop_closed", HOP_CLOSED_MESSAGE);
+      const limit =
+        account !== null && (await sendLimitReached(db, account, hop.ownerId, input.size, now));
+      if (limit) return failLimit(c, limit);
       return fail(c, 507, "hop_full", "This Hop is full right now.");
     }
 
@@ -235,7 +304,9 @@ export const uploadRoutes = new Hono<AppEnv>()
         .set({ multipartUploadId: multipart.uploadId })
         .where(eq(files.id, fileId));
     } catch (error) {
+      // Nothing started: not a place on the Hop, nor one of the sender's.
       await db.delete(files).where(eq(files.id, fileId));
+      await db.delete(sends).where(eq(sends.fileId, fileId));
       throw error;
     }
 
@@ -249,11 +320,11 @@ export const uploadRoutes = new Hono<AppEnv>()
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
     if (file?.status !== "pending" || !file.multipartUploadId) return fail(c, 404, "not_found");
+    if (expired(file)) return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
     const { partNumbers } = c.req.valid("json");
     if (partNumbers.some((n) => n > file.partCount)) return fail(c, 400, "invalid_part");
-    if (!(await holdReservation(db, file))) {
-      return fail(c, 507, "hop_full", "This Hop is full right now.");
-    }
+    const hold = await holdReservation(db, file);
+    if (hold !== "held") return failHold(c, hold);
 
     // Uploads already in flight may finish after a Hop is closed; closing only
     // stops new uploads from starting.
@@ -285,10 +356,10 @@ export const uploadRoutes = new Hono<AppEnv>()
     const expected =
       parts.length === file.partCount && parts.every((p, i) => p.partNumber === i + 1);
     if (!expected) return fail(c, 400, "missing_parts", "Some parts of the file are missing.");
+    if (expired(file)) return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
 
-    if (!(await holdReservation(db, file))) {
-      return fail(c, 507, "hop_full", "This Hop is full right now.");
-    }
+    const hold = await holdReservation(db, file);
+    if (hold !== "held") return failHold(c, hold);
 
     const multipart = c.env.BUCKET.resumeMultipartUpload(file.r2Key, file.multipartUploadId);
     const object = await multipart.complete(
@@ -325,7 +396,7 @@ export const uploadRoutes = new Hono<AppEnv>()
     if (!finished) {
       // Cleanup claimed this upload while it was completing; don't leave the object behind.
       await c.env.BUCKET.delete(file.r2Key);
-      return fail(c, 410, "upload_expired", "This upload expired. Please upload the file again.");
+      return fail(c, 410, "upload_expired", UPLOAD_EXPIRED);
     }
     // After the response: the athlete's Live Activity counts the new clip.
     c.executionCtx.waitUntil(
@@ -339,10 +410,7 @@ export const uploadRoutes = new Hono<AppEnv>()
   .put("/uploads/:fileId/thumbnail", async (c) => {
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
-    if (!file || file.status === "deleting") return fail(c, 404, "not_found");
-    const lateThumbnail =
-      file.status === "complete" && (file.completedAt ?? 0) < Date.now() - THUMBNAIL_GRACE_MS;
-    if (lateThumbnail) return fail(c, 409, "too_late");
+    if (!file) return fail(c, 404, "not_found");
     if (c.req.header("content-type") !== "image/jpeg") return fail(c, 415, "unsupported_type");
 
     let body: Uint8Array;
@@ -371,11 +439,31 @@ export const uploadRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   })
 
-  /** Contributor cancelled before completing. */
+  /**
+   * Contributor cancelled before completing. From the app, the sender gets
+   * its bytes back but it still counts as an upload started (lib/sending.ts),
+   * so starting and cancelling uploads can't be used to measure, over and
+   * over, how much room the athlete has left.
+   */
   .delete("/uploads/:fileId", async (c) => {
     const db = getDb(c.env.DB);
     const file = await authorizeUpload(c, db);
     if (file?.status !== "pending") return fail(c, 404, "not_found");
-    await removeFile(c.env, db, file);
+    try {
+      await removeFile(c.env, db, file);
+    } finally {
+      // Its bytes come back once it has stopped, even if removing what it
+      // uploaded then failed (the cleanup finishes that, and a retried
+      // cancel finds nothing pending). Still pending, it hasn't stopped.
+      await db
+        .update(sends)
+        .set({ size: 0 })
+        .where(
+          and(
+            eq(sends.fileId, file.id),
+            sql`not exists (select 1 from ${files} where ${files.id} = ${file.id} and ${files.status} = 'pending')`,
+          ),
+        );
+    }
     return c.json({ ok: true });
   });
