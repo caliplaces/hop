@@ -32,6 +32,7 @@ import { sendRoutes } from "./routes/send";
 import { stripeRoutes } from "./routes/stripe";
 import { uploadRoutes } from "./routes/uploads";
 import { waitlistRoutes } from "./routes/waitlist";
+import { announceTermsChange } from "./terms";
 
 /** Keep in sync with "triggers" in wrangler.jsonc; every other schedule runs the digest. */
 const CLEANUP_CRON = "17 * * * *";
@@ -97,6 +98,7 @@ export async function sendEmails(env: Env): Promise<void> {
     launch: announceLaunch(env),
     reports: announceReports(env),
     expiry: remindOfExpiry(env),
+    terms: announceTermsChange(env),
   };
   const results = await Promise.allSettled(Object.values(jobs));
   const failed = Object.keys(jobs).filter((_, i) => results[i]?.status === "rejected");

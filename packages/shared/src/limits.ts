@@ -42,8 +42,29 @@ export type PlanId = keyof typeof PLANS;
  * Then the free plan applies: those clips go, never without an email a week
  * ahead that reached the athlete. One rule for every clip; the plan reports
  * it as `highlights.graceDays`. See "Free-plan expiry" in the API README.
+ *
+ * This applies to Hop+ that ends from PLUS_LAPSE_CHANGE_AT on. Hop+ that
+ * ended by then keeps PLUS_LAPSE_DAYS_BEFORE_CHANGE.
  */
 export const PLUS_LAPSE_DAYS = 15;
+
+/**
+ * When PLUS_LAPSE_DAYS takes over from the 30 days Hop's terms promised
+ * until then: 15 January 2027, 00:00 UTC. Hop+ subscribers are emailed
+ * about it at least 30 days before, as the terms say they will be
+ * (apps/api/src/terms.ts).
+ */
+export const PLUS_LAPSE_CHANGE_AT = Date.UTC(2027, 0, 15);
+
+/** PLUS_LAPSE_CHANGE_AT as the terms and the email write it. */
+export const PLUS_LAPSE_CHANGE_DATE = "15 January 2027";
+
+/**
+ * How many days everything Hop+ kept stays when Hop+ ended by
+ * PLUS_LAPSE_CHANGE_AT, as the terms promised then. It stops mattering 30
+ * days after the change (14 February 2027), when it and its uses can go.
+ */
+export const PLUS_LAPSE_DAYS_BEFORE_CHANGE = 30;
 
 /** How many clips one request can add to or remove from Highlights. */
 export const MAX_HIGHLIGHTS_PER_REQUEST = 100;

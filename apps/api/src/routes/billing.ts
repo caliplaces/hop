@@ -1,10 +1,4 @@
-import {
-  appleTransactionSchema,
-  HOP_PLUS_PRODUCT_IDS,
-  PLANS,
-  PLUS_LAPSE_DAYS,
-  type PlanStatus,
-} from "@hop/shared";
+import { appleTransactionSchema, HOP_PLUS_PRODUCT_IDS, PLANS, type PlanStatus } from "@hop/shared";
 import { and, count, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -22,7 +16,7 @@ import {
 } from "../lib/apple";
 import { keptBy } from "../lib/files";
 import { fail } from "../lib/http";
-import { activeSubscription } from "../lib/plans";
+import { activeSubscription, plusLapseDays } from "../lib/plans";
 import { currentUser, requireUser } from "../lib/session";
 import { stripeEnabled } from "../lib/stripe";
 import { validate } from "../lib/validate";
@@ -236,7 +230,7 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
     .get();
   const revision = fresh?.revision ?? 0;
   const now = Date.now();
-  const [subscription, used, highlights, token, webBilling] = await Promise.all([
+  const [subscription, used, highlights, token, webBilling, graceDays] = await Promise.all([
     activeSubscription(db, user.id, now),
     db
       .select({ bytes: sql<number>`coalesce(sum(${files.size}), 0)` })
@@ -247,6 +241,7 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
     db.select({ clips: count() }).from(files).where(keptBy(user.id)).get(),
     appAccountToken(db, user),
     hasWebBilling(env, db, user.id, fresh?.customer ?? null),
+    plusLapseDays(db, user.id),
   ]);
   const plan = subscription ? PLANS.plus : PLANS.free;
   return {
@@ -271,7 +266,7 @@ export async function planStatus(env: Env, db: Db, user: UserRow): Promise<PlanS
     plans: PLANS,
     revision,
     expiring: subscription ? null : await expiring(db, user.id),
-    highlights: { clips: highlights?.clips ?? 0, graceDays: PLUS_LAPSE_DAYS },
+    highlights: { clips: highlights?.clips ?? 0, graceDays },
   };
 }
 

@@ -10,6 +10,7 @@ import { launchEmail } from "../email/launch";
 import { newClipsEmail } from "../email/new-clips";
 import { reportsEmail } from "../email/report";
 import type { RenderedEmail } from "../email/send";
+import { plusLapseChangeEmail } from "../email/terms-change";
 import { welcomeEmail } from "../email/welcome";
 import type { AppEnv } from "../env";
 import { statedDay } from "../expiry";
@@ -82,16 +83,19 @@ const EMAIL_PREVIEWS: Record<string, (appUrl: string, query: Query) => Promise<R
       samples.slice(0, count).map((report) => ({ report, handle: "matej" })),
     );
   },
-  // ?when=reminder for the day before; ?count= for how many, ?highlights= of them Highlights.
+  // ?when=reminder for the day before; ?count= for how many, ?highlights= of them Highlights,
+  // ?lapse=30 for the days after Hop+ that ended before the change to them.
   "clips-expiring": (appUrl, query) =>
     clipsExpiringEmail({
       appUrl,
       clips: Math.max(Number(query("count")) || 12, 1),
       highlights: Math.max(Number(query("highlights")) || 0, 0),
+      lapseDays: Number(query("lapse")) || undefined,
       day: statedDay(Date.now() - (query("when") === "reminder" ? 6 : 0) * 24 * 60 * 60 * 1000),
       when: query("when") === "reminder" ? "reminder" : "notice",
     }),
   launch: (appUrl) => launchEmail({ appUrl, appStoreUrl: APP_STORE_URL }),
+  "terms-change": (appUrl) => plusLapseChangeEmail({ appUrl }),
   "new-clips": (appUrl, query) => {
     const hops = [
       { id: "hop_1", slug: "street-kings-prague", title: "Street Kings Prague" },
