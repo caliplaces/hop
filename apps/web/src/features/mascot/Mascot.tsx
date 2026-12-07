@@ -57,7 +57,7 @@ export function Mascot({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controllerRef = useRef<MascotController | null>(null);
   const [ready, setReady] = useState(false);
-  /** No 3D here, now or after all: the poster shows instead. */
+  /** No 3D here, or the last try at it failed: the poster shows instead. */
   const [fallback, setFallback] = useState(() => !canRender3D());
   const initial = useRef({ state, color });
   initial.current = { state, color };
@@ -116,6 +116,9 @@ export function Mascot({
           if (reduced) drawStill(controller);
           else start();
           setReady(true);
+          // A try that failed before (the chunk, or a lost context) worked
+          // this time, as when a new size set it up again: 3D alone now.
+          setFallback(false);
         })
         .catch(() => {
           // No WebGL after all (or the chunk failed): the poster stands in.
