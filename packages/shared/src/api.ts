@@ -400,6 +400,55 @@ export type HopActivation = { ok: true; activatedAt: number };
  */
 export type HopArrivals = { count: number; latest: InboxFile[] };
 
+/**
+ * The event a Hop QR code named (its link's last part: parseHopCode in
+ * links.ts), to send clips there instead of the athlete's current Hop.
+ */
+const eventSlugSchema = z.string().trim().toLowerCase().min(1).max(64);
+
+/** Looking up who to send clips to: the event, if a QR code named one. */
+export const sendLookupSchema = z.object({ event: eventSlugSchema.optional() });
+
+/**
+ * Asking for a pass to send someone clips from the app: their @handle,
+ * exactly as typed or scanned (with or without the @), and the event a QR
+ * code named, if any.
+ */
+export const sendPassSchema = z.object({
+  handle: z.string().min(1).max(64),
+  event: eventSlugSchema.optional(),
+});
+export type SendPassInput = z.infer<typeof sendPassSchema>;
+
+/**
+ * Who the app is about to send clips to (GET /api/me/send/to/:handle): only
+ * what their page already shows anyone, and where the clips would land.
+ */
+export type SendRecipient = {
+  owner: PublicHop["owner"];
+  /** The event the QR code named, or else their current Hop. */
+  hop: { id: string; slug: string; title: string; status: HopStatus };
+  /** Whether that Hop takes clips right now: it's open. */
+  canReceive: boolean;
+};
+
+/**
+ * A pass for sending to one Hop from the app, for 2 hours: the same kind
+ * the website gets, used the same way (POST /api/hops/:hopId/uploads with
+ * `x-hop-pass`), but only with the app session it was made for.
+ */
+export type SendPass = { pass: string; expiresAt: number; hopId: string };
+
+/** Hop's team stops an account sending clips from the app, or lets it again. */
+export const sendSuspensionSchema = z.object({ suspended: z.boolean() });
+
+/** An account's sending, as Hop's team set it. */
+export type SendSuspension = {
+  id: string;
+  handle: string | null;
+  sendSuspendedAt: number | null;
+};
+
 export const fileUrlsSchema = z.object({
   ids: z.array(z.string().min(1).max(64)).min(1).max(100),
   download: z.boolean().default(true),

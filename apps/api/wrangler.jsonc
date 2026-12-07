@@ -79,7 +79,11 @@
     { "name": "PROFILE_LIMITER", "namespace_id": "1031", "simple": { "limit": 20, "period": 60 } },
     { "name": "REPORT_LIMITER", "namespace_id": "1041", "simple": { "limit": 10, "period": 60 } },
     // Per account: Stripe's own rate limit is shared with the account's other products.
-    { "name": "BILLING_LIMITER", "namespace_id": "1051", "simple": { "limit": 5, "period": 60 } }
+    { "name": "BILLING_LIMITER", "namespace_id": "1051", "simple": { "limit": 5, "period": 60 } },
+    // Sending from the apps: lookups and passes, per account, and per IP (per
+    // /64 for IPv6) as a backstop, high enough for a venue on one network.
+    { "name": "SEND_LIMITER", "namespace_id": "1061", "simple": { "limit": 30, "period": 60 } },
+    { "name": "SEND_IP_LIMITER", "namespace_id": "1071", "simple": { "limit": 300, "period": 60 } }
   ],
 
   "env": {
@@ -148,6 +152,16 @@
           "name": "BILLING_LIMITER",
           "namespace_id": "1052",
           "simple": { "limit": 5, "period": 60 }
+        },
+        {
+          "name": "SEND_LIMITER",
+          "namespace_id": "1062",
+          "simple": { "limit": 30, "period": 60 }
+        },
+        {
+          "name": "SEND_IP_LIMITER",
+          "namespace_id": "1072",
+          "simple": { "limit": 300, "period": 60 }
         }
       ]
     },
@@ -222,6 +236,16 @@
           "name": "BILLING_LIMITER",
           "namespace_id": "1053",
           "simple": { "limit": 5, "period": 60 }
+        },
+        {
+          "name": "SEND_LIMITER",
+          "namespace_id": "1063",
+          "simple": { "limit": 30, "period": 60 }
+        },
+        {
+          "name": "SEND_IP_LIMITER",
+          "namespace_id": "1073",
+          "simple": { "limit": 300, "period": 60 }
         }
       ]
     }

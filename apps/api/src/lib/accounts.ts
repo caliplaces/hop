@@ -23,6 +23,7 @@ import {
   hops,
   liveActivities,
   reports,
+  sends,
   sessions,
   subscriptions,
   users,
@@ -159,6 +160,9 @@ export function erasure(db: Db, owned: Owned, now: number) {
       .update(reports)
       .set({ contributorName: keepHandle(reports.contributorName) })
       .where(and(owned(reports.subjectUserId), ne(reports.kind, "profile"))),
+    // Their log of clips sent from the app, which only their limits read.
+    // Others' logs of what they sent them go within a day (cron.ts).
+    db.delete(sends).where(owned(sends.senderId)),
     db.delete(sessions).where(owned(sessions.userId)),
     db.delete(liveActivities).where(owned(liveActivities.userId)),
     db.delete(devices).where(owned(devices.userId)),

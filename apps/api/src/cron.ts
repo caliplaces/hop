@@ -1,7 +1,16 @@
-import { PENDING_UPLOAD_TTL_MS } from "@hop/shared";
-import { and, eq, inArray, isNull, lt, or } from "drizzle-orm";
+import { PENDING_UPLOAD_TTL_MS, SEND_WINDOW_MS } from "@hop/shared";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { getDb } from "./db";
-import { devices, files, liveActivities, reports, sessions, users, waitlist } from "./db/schema";
+import {
+  devices,
+  files,
+  liveActivities,
+  reports,
+  sends,
+  sessions,
+  users,
+  waitlist,
+} from "./db/schema";
 import { forgetOldSuppressions } from "./email/suppressions";
 import type { Env } from "./env";
 import { expireClips, forgetOldNotices } from "./expiry";
@@ -24,8 +33,8 @@ const STUCK_DELETE_MS = 10 * 60 * 1000;
  * Removes uploads with no activity for a day and free-plan clips that have
  * expired, retries removals that failed midway, finishes deleting accounts,
  * and deletes expired sessions, Live Activity registrations, stale phones,
- * old expiry notices and year-old entries on the list of addresses Hop
- * doesn't email.
+ * old expiry notices, the apps' sends once their limits no longer count
+ * them, and year-old entries on the list of addresses Hop doesn't email.
  */
 export async function cleanup(env: Env) {
   const db = getDb(env.DB);
@@ -91,6 +100,16 @@ export async function cleanup(env: Env) {
   await db.delete(sessions).where(lt(sessions.expiresAt, Date.now()));
   await db.delete(liveActivities).where(lt(liveActivities.expiresAt, Date.now()));
   await db.delete(devices).where(lt(devices.updatedAt, Date.now() - KEEP_DEVICES_MS));
+  // The apps' sends are only kept as long as the senders' limits count them:
+  // a day, or for as long as the upload is still going (lib/sending.ts).
+  await db
+    .delete(sends)
+    .where(
+      and(
+        lt(sends.createdAt, Date.now() - SEND_WINDOW_MS),
+        sql`not exists (select 1 from ${files} where ${files.id} = ${sends.fileId} and ${files.status} = 'pending')`,
+      ),
+    );
   await forgetOldNotices(db).catch((error) =>
     console.error("cleanup: forgetting old expiry notices failed, will retry", error),
   );

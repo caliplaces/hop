@@ -69,6 +69,11 @@ export const users = sqliteTable(
      */
     plusSeenAt: integer("plus_seen_at"),
     /**
+     * When Hop's team stopped this account sending clips from the app
+     * (routes/admin.ts); null while it may. See routes/send.ts.
+     */
+    sendSuspendedAt: integer("send_suspended_at"),
+    /**
      * When they deleted their account. The row stays as a tombstone with
      * nothing personal left, keeping only the handle, so nobody else can claim
      * it and receive clips sent to their old link. See lib/accounts.ts.
@@ -368,6 +373,35 @@ export const undeliveredEmails = sqliteTable("undelivered_emails", {
   emailId: text("email_id").primaryKey(),
   createdAt: integer("created_at").notNull(),
 });
+
+/**
+ * Uploads started from the apps' send pass (routes/send.ts), one row each:
+ * what the sender's limits count. A log of its own, not the clips, so the
+ * athlete deleting or blocking clips gives the sender nothing back and tells
+ * them nothing. Only cancelling an upload before it finished takes its row
+ * away. Kept a little over a day (cron.ts).
+ */
+export const sends = sqliteTable(
+  "sends",
+  {
+    /** The upload. Not a foreign key: the row outlives the clip. */
+    fileId: text("file_id").primaryKey(),
+    senderId: text("sender_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Who it was sent to. */
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Its declared size, which completing the upload holds it to. */
+    size: integer("size").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("sends_sender_idx").on(t.senderId, t.createdAt),
+    index("sends_created_idx").on(t.createdAt),
+  ],
+);
 
 export type UserRow = typeof users.$inferSelect;
 export type HopRow = typeof hops.$inferSelect;

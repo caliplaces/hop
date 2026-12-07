@@ -15,6 +15,10 @@ export type Env = {
   PROFILE_LIMITER: RateLimit;
   /** Per account, on the website's Hop+ calls that reach Stripe. */
   BILLING_LIMITER: RateLimit;
+  /** Per account, on the apps' sending lookups and passes (routes/send.ts). */
+  SEND_LIMITER: RateLimit;
+  /** Per IP, behind SEND_LIMITER: a backstop against many accounts on one network. */
+  SEND_IP_LIMITER: RateLimit;
 
   ENVIRONMENT: "development" | "staging" | "production";
   APP_URL: string;
@@ -119,5 +123,10 @@ export type Env = {
 
 export type AppEnv = {
   Bindings: Env;
-  Variables: { user: UserRow | null; sessionId: string | null };
+  Variables: {
+    user: UserRow | null;
+    sessionId: string | null;
+    /** How the user signed in: the website's cookie, or the app's bearer token. */
+    sessionKind: "web" | "app" | null;
+  };
 };
