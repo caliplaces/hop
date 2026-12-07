@@ -11,12 +11,20 @@ struct HomeView: View {
     @State private var pendingLink: HopDeepLink?
     @State private var tab = HomeTab.inbox
     @State private var push = PushNotifications.shared
+    /// The clips people sent, by event and in Highlights: one for both tabs.
+    @State private var inbox = InboxModel()
 
     var body: some View {
         @Bindable var eventMode = eventMode
         TabView(selection: $tab) {
             Tab("Inbox", systemImage: "tray.full", value: .inbox) {
-                InboxView()
+                InboxView(model: inbox)
+            }
+            Tab("Highlights", systemImage: "star", value: .highlights) {
+                NavigationStack {
+                    HighlightsView(model: inbox)
+                        .toolbar { AccountButton() }
+                }
             }
             Tab("My Hop", systemImage: "qrcode", value: .myHop) {
                 MyHopView()
@@ -92,6 +100,7 @@ struct HomeView: View {
 
 enum HomeTab: Hashable {
     case inbox
+    case highlights
     case myHop
 }
 

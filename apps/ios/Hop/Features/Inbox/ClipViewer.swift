@@ -2,14 +2,20 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// An event's clips, full screen: swipe sideways between them, tap to pause,
-/// and save, share, report, block the sender of or delete the one showing.
+/// An event's clips, or Highlights, full screen: swipe sideways between
+/// them, tap to pause, and keep in Highlights, save, share, report, block
+/// the sender of or delete the one showing.
 struct ClipViewer: View {
+    /// The list it shows: an event's id, or `InboxModel.highlights`.
     let hopId: String
     let model: InboxModel
 
     @Environment(\.dismiss) private var dismiss
     @Environment(Session.self) private var session
+    @Environment(HopPlus.self) private var hopPlus
+    @State private var showingHopPlus = false
+    /// Flipped as a clip is kept or taken out, for the haptic.
+    @State private var keptChanged = false
     @State private var current: String?
     @State private var transfer = ClipTransfer()
     @State private var confirmingDelete = false
@@ -39,10 +45,22 @@ struct ClipViewer: View {
     }
 
     private var clips: [Clip] {
-        InboxModel.clips(model.clips[hopId]?.items ?? [], keeping: showing)
+        InboxModel.clips(model.clips[hopId]?.items ?? [], keeping: showing.map(model.latest))
     }
     private var clip: Clip? { clips.first { $0.id == current } }
     private var position: Int? { clips.firstIndex { $0.id == current } }
+    private var isHighlights: Bool { hopId == InboxModel.highlights }
+
+    /// How many clips there are to swipe through, loaded or not.
+    private var total: Int {
+        if isHighlights { return max(hopPlus.status?.highlights?.clips ?? 0, clips.count) }
+        return model.hops.first { $0.id == hopId }?.fileCount ?? clips.count
+    }
+
+    /// The star, to keep a clip or take it out. Highlights can't change once
+    /// Hop+ has ended, so there it's only offered with Hop+; elsewhere it
+    /// offers Hop+ to whoever doesn't have it.
+    private var offersKeep: Bool { !isHighlights || hopPlus.status?.plan == .plus }
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -120,8 +138,10 @@ struct ClipViewer: View {
                 .presentationDetents([.medium, .large])
                 .ignoresSafeArea()
         }
+        .sheet(isPresented: $showingHopPlus) { HopPlusView() }
         .sensoryFeedback(.success, trigger: transfer.state == .saved) { _, saved in saved }
         .sensoryFeedback(.success, trigger: blockedSender)
+        .sensoryFeedback(.selection, trigger: keptChanged)
     }
 
     private var topBar: some View {
@@ -129,7 +149,9 @@ struct ClipViewer: View {
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "xmark").font(.body.weight(.semibold))
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 20, height: 20)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
@@ -148,8 +170,11 @@ struct ClipViewer: View {
                 .shadow(color: .black.opacity(0.4), radius: 6)
             }
             Spacer()
+            if offersKeep {
+                keepButton
+            }
             if let position {
-                Text("\(position + 1) of \(model.hops.first { $0.id == hopId }?.fileCount ?? clips.count)")
+                Text("\(position + 1) of \(total)")
                     .font(.footnote.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -231,6 +256,53 @@ struct ClipViewer: View {
         .padding(.bottom, 8)
     }
 
+    private var keepButton: some View {
+        let kept = clip?.isKept == true
+        return Button {
+            guard let clip else { return }
+            Task { await toggleKept(clip) }
+        } label: {
+            Image(systemName: kept ? "star.fill" : "star")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(kept ? Color.yellow : Color.white)
+                .contentTransition(.symbolEffect(.replace))
+                // As big as the close button, so the bar doesn't grow with it.
+                .frame(width: 20, height: 20)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .disabled(clip.map { model.changingKept.contains($0.id) } ?? true)
+        .accessibilityLabel("Keep in Highlights")
+        .accessibilityAddTraits(kept ? .isSelected : [])
+    }
+
+    /// Keeps the clip in Highlights, or takes it out, with Hop+; without
+    /// it, offers Hop+.
+    private func toggleKept(_ clip: Clip) async {
+        problem = nil
+        guard hopPlus.status?.plan != .free else {
+            showingHopPlus = true
+            return
+        }
+        let keep = !clip.isKept
+        do {
+            guard try await model.setKept(clip, keep, api: session.api) else { return }
+            keptChanged.toggle()
+            notice = keep
+                ? String(localized: "Kept in Highlights")
+                : String(localized: "Removed from Highlights")
+            // The count of Highlights moves with it.
+            await hopPlus.refresh(api: session.api)
+        } catch let error as APIError where error.code == "hop_plus_required" {
+            // Hop+ ended since the plan was loaded.
+            await hopPlus.refresh(api: session.api)
+            showingHopPlus = true
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
     /// The transfer's progress, if it's about the clip showing.
     private var transferState: ClipTransfer.State {
         transfer.clipId == current ? transfer.state : .idle
@@ -305,7 +377,10 @@ struct ClipViewer: View {
         showing = nil
         model.drop(removed)
         dismiss()
+        // Storage numbers and the count of Highlights move with the clips.
+        async let plan: Void = hopPlus.refresh(api: session.api)
         await model.refresh(api: session.api, activeHopId: session.me?.activeHopId)
+        await plan
     }
 
     private func delete() async {
@@ -323,6 +398,8 @@ struct ClipViewer: View {
             } else {
                 dismiss()
             }
+            // Storage numbers, and the count of Highlights, move with it.
+            await hopPlus.refresh(api: session.api)
         } catch {
             problem = error.localizedDescription
         }

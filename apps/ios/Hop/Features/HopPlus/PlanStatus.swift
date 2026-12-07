@@ -53,6 +53,14 @@ nonisolated struct PlanStatus: Codable, Equatable, Sendable {
     /// Free-plan clips the athlete has been told are about to go. Older
     /// servers don't say.
     let expiring: Expiring?
+    /// The athlete's Highlights: how many, and how long they stay once Hop+
+    /// ends. Older servers don't say.
+    let highlights: Highlights?
+
+    struct Highlights: Codable, Equatable, Sendable {
+        let clips: Int
+        let graceDays: Int
+    }
 
     struct Expiring: Codable, Equatable, Sendable {
         let clips: Int
@@ -62,6 +70,8 @@ nonisolated struct PlanStatus: Codable, Equatable, Sendable {
         let on: String
         /// When the first of them may go, in milliseconds since 1970.
         let at: Int64
+        /// How many of them are Highlights. Older servers don't say.
+        var highlights: Int?
 
         /// That day's midnight in `calendar`'s time zone. The API's date is
         /// always Gregorian, whatever calendar the phone uses.
