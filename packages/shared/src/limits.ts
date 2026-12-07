@@ -68,9 +68,58 @@ export const PENDING_RESERVATION_MS = 60 * 60 * 1000;
 /** Uploads with no activity for this long are aborted and removed. */
 export const PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * An upload has this long from its start to finish, however busy it keeps,
+ * so no one can hold a place on someone's Hop for good by signing a part now
+ * and then. The largest file takes hours on a slow connection, not a day.
+ */
+export const PENDING_UPLOAD_MAX_MS = 24 * 60 * 60 * 1000;
+
 /** Limits per Turnstile pass, so one solved challenge can't flood a Hop. */
 export const MAX_ACTIVE_UPLOADS_PER_PASS = 6;
 export const MAX_UPLOADS_PER_PASS = 300;
+
+/*
+ * Sending from the apps. A signed-in athlete sends clips to someone's
+ * @handle without Turnstile, so these limits stand in for it. Sending is
+ * free: the clips count against the receiver's storage, which still applies
+ * on top. Each limit counts the uploads the sender started from the app (a
+ * log of its own, so deleting received clips gives nothing back), over a
+ * rolling window, and any still uploading however old. An upload cancelled
+ * before it finished gives its bytes back, but still counts as one started.
+ */
+
+/** How far back the daily limits look. */
+export const SEND_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Uploads an account can start in an hour, to anyone: a burst at an event
+ * fits (a coach sending a whole heat), a script doesn't.
+ */
+export const SEND_UPLOADS_PER_HOUR = 200;
+
+/** Uploads an account can start in a day, to anyone. */
+export const SEND_FILES_PER_DAY = 600;
+
+/** Bytes an account can send in a day, to anyone: six maximum-size videos. */
+export const SEND_BYTES_PER_DAY = 30 * GiB;
+
+/**
+ * Uploads an account can have under way at once, across all its sends: as
+ * many as a website visitor gets per pass.
+ */
+export const SEND_ACTIVE_UPLOADS = MAX_ACTIVE_UPLOADS_PER_PASS;
+
+/** Uploads one account can start to one athlete in a day. */
+export const SEND_PER_RECIPIENT_FILES_PER_DAY = 150;
+
+/**
+ * Bytes one account can send one athlete in a day: half a free plan's
+ * storage, so no one sender can fill someone's Hop in a day, and the
+ * athlete has time to notice and block them. Still more than the largest
+ * single file.
+ */
+export const SEND_PER_RECIPIENT_BYTES_PER_DAY = PLANS.free.storageBytes / 2;
 
 /**
  * Media types Hop stores, with the extension used for downloads. The stored
